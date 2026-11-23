@@ -579,6 +579,16 @@ EOF
   printf '%s\n' "$case_dir|$home|$proj|$wt|$fakebin"
 }
 
+# A spawn that fails after closing its endpoint, with no task record left, owns
+# nothing that teardown will ever visit, so it must remove its own per-task temp
+# root and staged launch directory under the case's FM_TMP_ROOT.
+assert_no_task_temp_left() { # <case-dir> <id>
+  local left
+  left=$(cd "$1/tmproot" 2>/dev/null && find . -maxdepth 1 -name "fm-$2*" -print)
+  [ -z "$left" ] || fail "a failed spawn left its task temp behind: $left"
+  [ ! -e "$HOME_DIR/state/$2.meta" ] || fail "a failed spawn left a task record"
+}
+
 read_agy_spawn_record() {
   IFS='|' read -r CASE_DIR HOME_DIR PROJ_DIR WT_DIR FAKEBIN_DIR <<EOF
 $1
@@ -600,6 +610,7 @@ run_agy_spawn() {
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
     FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$wt" TMUX="fake,1,0" \
+    FM_TMP_ROOT="$case_dir/tmproot" \
     FM_FAKE_LAUNCH_LOG="$case_dir/launch.log" \
     FM_FAKE_TMUX_CALL_LOG="$case_dir/tmux-calls.log" \
     FM_FAKE_AGY_STATE="$case_dir/agy.state" \
@@ -817,6 +828,7 @@ test_agy_unregistered_path_without_a_dialog_fails_the_spawn() {
     "a failed agy readiness gate left its launched endpoint running"
   assert_grep 'failed: agy never showed its folder-trust dialog' <(sed -E 's/ \[at=[0-9]+\]//' "$HOME_DIR/state/$id.status") \
     "a failed agy readiness gate did not record the failure in the task status"
+  assert_no_task_temp_left "$CASE_DIR" "$id"
   pass "fm-spawn: a busy verdict on an unregistered path without a dialog fails and closes the endpoint"
 }
 
@@ -835,6 +847,7 @@ test_agy_pre_trusted_path_that_never_turns_busy_fails_the_spawn() {
     || fail "the gate must answer the dialog exactly once and never hammer Enter"
   assert_contains "$(cat "$CASE_DIR/tmux-calls.log")" "kill-window" \
     "a failed agy readiness gate left its launched endpoint running"
+  assert_no_task_temp_left "$CASE_DIR" "$id"
   pass "fm-spawn: an agy dialog that never turns busy fails the spawn and closes the endpoint"
 }
 

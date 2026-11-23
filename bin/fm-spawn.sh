@@ -1383,6 +1383,8 @@ RELAUNCH_REPLACEMENT_WT=
 CONFIG_INHERIT_LOCK=
 CONFIG_INHERIT_LOCK_HELD=0
 GIT_HOOKS_DIR=
+SPAWN_TASK_TMP_OWNED=0
+SPAWN_LAUNCH_DIR_OWNED=0
 SPAWN_LAUNCH_SENT=0
 SPAWN_ENDPOINT_CLOSED=0
 SPAWN_STAGED_LAUNCH_FILE=
@@ -1576,13 +1578,21 @@ spawn_abort_cleanup() {
   fi
   # The per-id spawn lock is retaken so a concurrent spawn of the same id, which
   # reinstalls this strip dir, is never undone. A launched agent whose endpoint
-  # was not closed may still be committing, so it keeps its strip.
-  if [ "$status" -ne 0 ] && [ -n "$GIT_HOOKS_DIR" ] &&
+  # was not closed may still be committing, so it keeps its strip. The same
+  # holds for the per-task temp root and launch directory this spawn created:
+  # with no task record, teardown never visits them, so a failed spawn removes
+  # them here, but only ones it created or adopted as its own private dirs.
+  if [ "$status" -ne 0 ] &&
+    { [ -n "$GIT_HOOKS_DIR" ] || [ "$SPAWN_TASK_TMP_OWNED" = 1 ] || [ "$SPAWN_LAUNCH_DIR_OWNED" = 1 ]; } &&
     { [ "$SPAWN_LAUNCH_SENT" = 0 ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; } &&
     fm_lock_try_acquire "$SPAWN_TASK_LOCK"; then
     if [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
-      chmod u+w "$GIT_HOOKS_DIR" 2>/dev/null || true
-      rm -rf "$GIT_HOOKS_DIR" 2>/dev/null || true
+      if [ -n "$GIT_HOOKS_DIR" ]; then
+        chmod u+w "$GIT_HOOKS_DIR" 2>/dev/null || true
+        rm -rf "$GIT_HOOKS_DIR" 2>/dev/null || true
+      fi
+      [ "$SPAWN_TASK_TMP_OWNED" = 0 ] || rm -rf -- "$TASK_TMP" 2>/dev/null || true
+      [ "$SPAWN_LAUNCH_DIR_OWNED" = 0 ] || rm -rf -- "$LAUNCH_DIR" 2>/dev/null || true
     fi
     fm_lock_release "$SPAWN_TASK_LOCK" || true
   fi
@@ -4821,6 +4831,7 @@ if ! (umask 077 && mkdir "$TASK_TMP") 2>/dev/null; then
     exit 1
   fi
 fi
+SPAWN_TASK_TMP_OWNED=1
 mkdir -p "$TASK_TMP/gotmp"
 # A relocated root also carries the worker's general temp directory, exported as
 # TMPDIR/TMP/TEMP before launch, so mktemp and every tool that honors those land
@@ -5925,6 +5936,7 @@ if ! (umask 077 && mkdir "$LAUNCH_DIR") 2>/dev/null; then
     exit 1
   fi
 fi
+SPAWN_LAUNCH_DIR_OWNED=1
 LAUNCH_FILE="$LAUNCH_DIR/launch.$SPAWN_GEN.sh"
 LAUNCH_STAGE="$LAUNCH_DIR/.launch.$SPAWN_GEN.tmp"
 if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
