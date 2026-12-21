@@ -41,11 +41,37 @@ fm_exclude_tools_names() {
   printf '%s' "$names"
 }
 
-# fm_exclude_tools_check <harness> <raw-launch 0|1> <config-dir>: succeed when
-# this launch can honor the home's list (empty list, or a runtime that hides
-# tools); otherwise refuse naming the file. Prints the names on stdout.
+# fm_exclude_tools_agy_loads_none <names> [<dir>]: succeed only when no listed
+# name can exist in an agy worker started in <dir>. agy's tools are its fixed
+# built-ins, which are all lowercase snake_case (run_command, send_message,
+# search_web), plus whatever its MCP servers and plugins add. So every entry
+# must be an `mcp__` name or a capitalized Claude Code built-in name (which no
+# agy built-in can match), and the agy CLI on PATH, asked from <dir> so a
+# directory-scoped configuration is seen, must report in its own words that it
+# has no MCP server configured and no plugin installed. Any other entry or
+# answer, an error, or no agy at all fails, and the caller refuses.
+fm_exclude_tools_agy_loads_none() {
+  local names=$1 dir=${2:-.} name mcp plugins
+  local IFS=,
+  for name in $names; do
+    case "$name" in
+    mcp__*) ;;
+    [A-Z]*) case "$name" in *[!A-Za-z0-9]*) return 1 ;; esac ;;
+    *) return 1 ;;
+    esac
+  done
+  [ -d "$dir" ] || return 1
+  mcp=$(cd "$dir" && agy mcp list 2>/dev/null </dev/null) || return 1
+  plugins=$(cd "$dir" && agy plugin list 2>/dev/null </dev/null) || return 1
+  [ "$mcp" = "No MCP servers configured." ] && [ "$plugins" = "No plugins installed." ]
+}
+
+# fm_exclude_tools_check <harness> <raw-launch 0|1> <config-dir> [<dir>]:
+# succeed when this launch can honor the home's list (empty list, a runtime
+# that hides tools, or agy proven to load none of them when started in <dir>);
+# otherwise refuse naming the file. Prints the names on stdout.
 fm_exclude_tools_check() {
-  local harness=$1 raw=$2 config=$3 names
+  local harness=$1 raw=$2 config=$3 dir=${4:-.} names
   names=$(fm_exclude_tools_names "$config") || return 1
   if [ -n "$names" ]; then
     if [ "$raw" = 1 ]; then
@@ -54,6 +80,17 @@ fm_exclude_tools_check() {
     fi
     case "$harness" in
     claude | pi | pi-signed) ;;
+    agy)
+      # agy cannot hide a tool, but the list is still honored when agy loads
+      # no MCP server and no plugin: then none of the named tools can reach
+      # the worker. Said on stderr, so the list is never silently skipped.
+      if fm_exclude_tools_agy_loads_none "$names" "$dir"; then
+        echo "note: config/crew-exclude-tools is honored for agy because agy loads no MCP server and no plugin, so none of the listed tools exist in it" >&2
+      else
+        echo "error: config/crew-exclude-tools lists tools to hide, and agy cannot hide tools; an entry could name an agy tool, or agy reports an MCP server or plugin (or could not be asked), so this launch is refused rather than running with them available. Remove agy's servers and plugins, empty the file, or launch a runtime that supports exclusion (claude, pi, pi-signed)" >&2
+        return 1
+      fi
+      ;;
     *)
       echo "error: config/crew-exclude-tools lists tools to hide, but the $harness runtime cannot hide tools, so this launch is refused rather than running with them available; empty the file or launch a runtime that supports exclusion (claude, pi, pi-signed)" >&2
       return 1

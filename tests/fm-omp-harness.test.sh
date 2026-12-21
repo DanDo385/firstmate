@@ -278,6 +278,30 @@ test_spawn_launch_line_and_worker_wiring() {
   pass "fm-spawn: the omp launch line clears markers, pins posture, and wires the state-resident extension"
 }
 
+# config/omp-permission-mode=ask replaces --auto-approve with omp's own
+# asking approval mode; an unknown value refuses before an endpoint exists.
+test_spawn_permission_mode_ask_drops_auto_approve() {
+  local rec id=omp-perm-q9 out status launch
+  rec=$(make_spawn_case perm-ask omp "$id")
+  read_case_record "$rec"
+  printf 'ask\n' > "$HOME_DIR/config/omp-permission-mode"
+  out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp --model openai-codex/gpt-6-astra --effort medium)
+  status=$?
+  expect_code 0 "$status" "omp ask spawn should succeed: $out"
+  launch=$(cat "$LAUNCH_LOG")
+  assert_contains "$launch" "--config '$ROOT/.omp/fm-worker-overlay.yml' --approval-mode always-ask-cached --cwd '$WT_DIR'" "omp ask launch did not request the asking approval mode"
+  assert_not_contains "$launch" "--auto-approve" "omp ask launch must not auto-approve"
+  rec=$(make_spawn_case perm-bad omp omp-perm-q10)
+  read_case_record "$rec"
+  printf 'yolo\n' > "$HOME_DIR/config/omp-permission-mode"
+  out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" omp-perm-q10 "$PROJ_DIR" --harness omp --model openai-codex/gpt-6-astra)
+  status=$?
+  expect_code 1 "$status" "an unknown omp permission mode must refuse"
+  assert_contains "$out" "config/omp-permission-mode holds 'yolo'" "refusal must name the file and value"
+  assert_absent "$HOME_DIR/state/omp-perm-q10.meta" "refusal must happen before meta is written"
+  pass "fm-spawn: config/omp-permission-mode=ask drops --auto-approve and unknown values refuse"
+}
+
 test_spawn_model_validation_scoped_to_listed_providers() {
   local rec id out status
   rec=$(make_spawn_case model-refused omp omp-model-refused-q2)
@@ -1141,6 +1165,7 @@ test_lock_identity_and_liveness_classification
 test_bun_package_omp_identity_unit_shapes
 test_bun_package_omp_is_identified_and_owns_the_lock
 test_spawn_launch_line_and_worker_wiring
+test_spawn_permission_mode_ask_drops_auto_approve
 test_spawn_model_validation_scoped_to_listed_providers
 test_secondmate_launch_relies_on_discovery
 test_secondmate_config_pinned_model_is_validated

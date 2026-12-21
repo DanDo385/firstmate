@@ -16,7 +16,7 @@ Verified as a full Firstmate harness (Primary, Secondmate, and Crewmate/Scout).
 | Exit | `/quit`, one Enter; the process exits. |
 | Interrupt | Single `Escape`, which prints the Interrupted row and leaves an idle composer with no repollution, so no clear key follows. |
 | Skill | No verified slash-skill form; use natural language. |
-| Autonomy | `--dangerously-skip-permissions` auto-approves tool calls for the run. |
+| Autonomy | `--dangerously-skip-permissions` auto-approves tool calls for the run by default; `config/agy-permission-mode` `sandbox` swaps in `--mode auto --sandbox` with channel and Git `--add-dir` grants, which blocks network use ([Worker permission modes](../../../../../docs/configuration.md#worker-permission-modes-configagy-permission-mode-configopencode-permission-mode-configomp-permission-mode)). |
 | Marker | None; a live TUI carries no `AGY_*` or `ANTIGRAVITY_*` variable. |
 | Resume | `--continue` and `--conversation` exist but carry no verified pane-resume contract; use deterministic relaunch. |
 | Model | `--model <id>` with the bare catalog id from `agy models` (for example `gemini-3.8-flash-high`); `bin/fm-spawn.sh` refuses a requested id a reachable listing omits. The listing is a remote fetch, so the probe runs stdin-detached under the shared hard bound and an unreachable or hung listing launches unvalidated with a notice. |

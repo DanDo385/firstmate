@@ -1270,7 +1270,7 @@ resolve_relaunch_profile() {
   # runtime that cannot hide the listed tools, refuses here, before the old
   # agent stops. Secondmate agents are not covered.
   if [ "$KIND" != secondmate ]; then
-    fm_exclude_tools_check "$TARGET_HARNESS" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" >/dev/null || return 1
+    fm_exclude_tools_check "$TARGET_HARNESS" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$WT" >/dev/null || return 1
   fi
 }
 

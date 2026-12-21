@@ -767,6 +767,14 @@ SH
   cat > "$fakebin/agy" <<'SH'
 #!/usr/bin/env bash
 set -u
+if [ "${1:-} ${2:-}" = "mcp list" ]; then
+  if [ -n "${FM_FAKE_AGY_MCP:-}" ]; then printf '%s\n' "$FM_FAKE_AGY_MCP"; else echo "No MCP servers configured."; fi
+  exit 0
+fi
+if [ "${1:-} ${2:-}" = "plugin list" ]; then
+  if [ -n "${FM_FAKE_AGY_PLUGINS:-}" ]; then printf '%s\n' "$FM_FAKE_AGY_PLUGINS"; else echo "No plugins installed."; fi
+  exit 0
+fi
 if [ "${1:-}" = models ]; then
   if [ "${FM_FAKE_AGY_MODELS_FAIL:-0}" = 1 ]; then exit 3; fi
   if [ "${FM_FAKE_AGY_MODELS_HANG:-0}" = 1 ]; then cat > /dev/null; sleep 30; exit 0; fi
@@ -871,6 +879,81 @@ test_agy_launch_carries_the_brief_with_model_effort_and_autonomy() {
   assert_grep 'model=gemini-3.8-flash-low' "$meta" "agy meta did not record its model"
   assert_grep 'effort=low' "$meta" "agy meta did not record its effort"
   pass "fm-spawn: agy launch carries brief, model, effort, and autonomy with cleared markers"
+}
+
+# config/crew-exclude-tools: agy cannot hide tools, so a non-empty list is
+# honored only when agy itself reports no MCP server and no plugin, and the
+# launch says so; any server or plugin refuses before anything launches.
+test_agy_exclude_tools_honored_only_without_servers_or_plugins() {
+  local id rec out rc variant
+  id="agy-excl-ok-z9-$$"
+  rec=$(make_agy_spawn_case excl-ok "$id")
+  read_agy_spawn_record "$rec"
+  printf 'mcp__plugin_github_github\nSendMessage\n' > "$HOME_DIR/config/crew-exclude-tools"
+  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low 2>&1)
+  rc=$?
+  expect_code 0 "$rc" "agy spawn with no servers or plugins should honor the list and launch: $out"
+  assert_contains "$out" "crew-exclude-tools is honored for agy because agy loads no MCP server and no plugin" "the launch must say why the list is honored"
+  [ -s "$CASE_DIR/launch.log" ] || fail "the honored agy launch did not launch"
+  for variant in mcp plugin; do
+    id="agy-excl-$variant-z9-$$"
+    rec=$(make_agy_spawn_case "excl-$variant" "$id")
+    read_agy_spawn_record "$rec"
+    printf 'mcp__plugin_github_github\n' > "$HOME_DIR/config/crew-exclude-tools"
+    if [ "$variant" = mcp ]; then
+      out=$(FM_FAKE_AGY_MCP="github  enabled" run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low 2>&1)
+    else
+      out=$(FM_FAKE_AGY_PLUGINS="figma 1.0 enabled" run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low 2>&1)
+    fi
+    rc=$?
+    expect_code 1 "$rc" "agy spawn must refuse the list when agy reports a $variant"
+    assert_contains "$out" "config/crew-exclude-tools lists tools to hide, and agy cannot hide tools" "the $variant refusal must name the file"
+    [ ! -s "$CASE_DIR/launch.log" ] || fail "agy launched with a $variant present and a non-empty exclusion list"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the $variant refusal still wrote a task record"
+  done
+  # An entry that could name an agy built-in (lowercase snake_case) refuses.
+  id="agy-excl-builtin-z9-$$"
+  rec=$(make_agy_spawn_case excl-builtin "$id")
+  read_agy_spawn_record "$rec"
+  printf 'mcp__plugin_github_github\nrun_command\n' > "$HOME_DIR/config/crew-exclude-tools"
+  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low 2>&1)
+  rc=$?
+  expect_code 1 "$rc" "agy spawn must refuse a list entry that could name an agy built-in"
+  assert_contains "$out" "an entry could name an agy tool" "the built-in refusal must say why"
+  [ ! -s "$CASE_DIR/launch.log" ] || fail "agy launched with a list entry that could name its own tool"
+  pass "fm-spawn: agy honors config/crew-exclude-tools only when it loads no MCP server and no plugin"
+}
+
+# config/agy-permission-mode=sandbox replaces --dangerously-skip-permissions
+# with agy's auto mode inside its OS sandbox, granting only the Firstmate
+# channels and the worktree's Git data; an unknown value refuses.
+test_agy_sandbox_mode_replaces_skip_permissions() {
+  local id rec out rc launch state data common
+  id="agy-sandbox-z9-$$"
+  rec=$(make_agy_spawn_case sandbox "$id")
+  read_agy_spawn_record "$rec"
+  printf 'sandbox\n' > "$HOME_DIR/config/agy-permission-mode"
+  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
+    --model gemini-3.8-flash-low --effort low)
+  rc=$?
+  expect_code 0 "$rc" "agy sandbox spawn should succeed: $out"
+  launch=$(cat "$CASE_DIR/launch.log")
+  state=$(cd "$HOME_DIR/state" && pwd -P)
+  data=$(cd "$HOME_DIR/data/$id" && pwd -P)
+  common=$(cd "$(git -C "$WT_DIR" rev-parse --path-format=absolute --git-common-dir)" && pwd -P)
+  assert_contains "$launch" "--mode auto --sandbox --add-dir '$state' --add-dir '$data' " "agy sandbox launch lost auto mode, the sandbox, or its channel grants"
+  assert_contains "$launch" "--add-dir '$common'" "agy sandbox launch did not grant the worktree's Git data"
+  assert_not_contains "$launch" "--dangerously-skip-permissions" "agy sandbox launch must not skip permissions"
+  id="agy-sandbox-bad-z9-$$"
+  rec=$(make_agy_spawn_case sandbox-bad "$id")
+  read_agy_spawn_record "$rec"
+  printf 'auto\n' > "$HOME_DIR/config/agy-permission-mode"
+  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low)
+  rc=$?
+  expect_code 1 "$rc" "an unknown agy permission mode must refuse"
+  assert_contains "$out" "config/agy-permission-mode holds 'auto'" "refusal must name the file and value"
+  [ ! -s "$CASE_DIR/launch.log" ] || fail "a refused agy mode must launch nothing"
+  pass "fm-spawn: config/agy-permission-mode=sandbox replaces skip-permissions with sandboxed auto mode"
 }
 
 test_agy_effort_xhigh_is_recorded_but_omitted() {
@@ -1155,6 +1238,8 @@ test_herdr_shell_first_with_live_registry_stays_live
 test_herdr_lone_unregistered_pane_is_agent_free
 test_herdr_malformed_and_failed_reads_stay_unknown
 test_agy_launch_carries_the_brief_with_model_effort_and_autonomy
+test_agy_sandbox_mode_replaces_skip_permissions
+test_agy_exclude_tools_honored_only_without_servers_or_plugins
 test_agy_effort_xhigh_is_recorded_but_omitted
 test_agy_unlisted_model_refuses_before_pane_creation
 test_agy_unreachable_listing_launches_unvalidated

@@ -1168,6 +1168,34 @@ test_opencode_threads_model_and_effort_variant() {
   pass "opencode receives the model and effort through its config"
 }
 
+# config/opencode-permission-mode: absent keeps the historical allow-all map;
+# ask swaps in a map that asks before shell, network or outside-directory use;
+# anything else refuses before an endpoint exists.
+test_opencode_permission_mode_ask_replaces_allow_all() {
+  local rec id out status launch mode
+  for mode in ask garbage; do
+    id=profile-opencode-perm-$mode-z44
+    rec=$(make_spawn_case "profile-opencode-perm-$mode" opencode "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$mode" > "$HOME_DIR/config/opencode-permission-mode"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --model anthropic/claude-sonnet-4-5)
+    status=$?
+    if [ "$mode" = ask ]; then
+      expect_code 0 "$status" "opencode ask spawn should succeed"$'\n'"$out"
+      launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+      assert_contains "$launch" "OPENCODE_CONFIG_CONTENT='{\"permission\":{\"*\":\"ask\",\"read\":\"allow\",\"edit\":\"allow\",\"glob\":\"allow\",\"grep\":\"allow\",\"list\":\"allow\"},\"model\":" \
+        "opencode ask launch did not carry the asking permission map"
+      assert_not_contains "$launch" '"*":"allow"' "opencode ask launch must not keep the allow-all map"
+    else
+      expect_code 1 "$status" "an unknown opencode permission mode must refuse"
+      assert_contains "$out" "config/opencode-permission-mode holds 'garbage'" "refusal must name the file and value"
+      [ ! -s "$LAUNCH_LOG" ] || fail "a refused opencode mode must launch nothing"
+      assert_absent "$HOME_DIR/state/$id.meta" "refusal must happen before meta is written"
+    fi
+  done
+  pass "config/opencode-permission-mode=ask replaces the allow-all map and unknown values refuse"
+}
+
 test_opencode_without_effort_keeps_launch_config_unchanged() {
   local rec id out status launch
   id=profile-opencode-noeffort-z7b
@@ -3058,6 +3086,7 @@ test_cursor_threads_model_workspace_and_omits_effort_axis
 test_cursor_refuses_model_absent_from_live_catalog
 test_cursor_failed_catalog_probe_does_not_block_spawn
 test_opencode_threads_model_and_effort_variant
+test_opencode_permission_mode_ask_replaces_allow_all
 test_opencode_without_effort_keeps_launch_config_unchanged
 test_opencode_emits_variant_for_openai_family_effort
 test_opencode_omits_variant_when_model_family_lacks_effort

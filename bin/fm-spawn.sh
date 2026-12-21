@@ -865,6 +865,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
+# shellcheck source=bin/fm-harness-permission-lib.sh
+. "$SCRIPT_DIR/fm-harness-permission-lib.sh"
 if ! LAUNCH_ENV_ENABLED=$(fm_config_source_present "$CONFIG/launch-env-allowlist"); then
   exit 1
 fi
@@ -908,6 +910,12 @@ case "$CLAUDE_PERMISSION_MODE" in
 auto) CLAUDE_PERM_FLAG='--permission-mode auto' ;;
 *) CLAUDE_PERM_FLAG='--dangerously-skip-permissions' ;;
 esac
+# Worker permission modes for agy, opencode and omp
+# (config/<harness>-permission-mode; bin/fm-harness-permission-lib.sh owns the
+# tokens). Read before any mutation, whatever harness this spawn selects.
+AGY_PERMISSION_MODE=$(fm_harness_permission_mode "$CONFIG" agy) || exit 1
+OPENCODE_PERMISSION_MODE=$(fm_harness_permission_mode "$CONFIG" opencode) || exit 1
+OMP_PERMISSION_MODE=$(fm_harness_permission_mode "$CONFIG" omp) || exit 1
 if ! CODEX_APPROVAL_PRESENT=$(fm_config_source_present "$CONFIG/codex-approval-mode"); then
   exit 1
 fi
@@ -3058,7 +3066,7 @@ launch_template() {
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
-  opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":{"*":"allow"}__EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":__OPENCODEPERM____EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   pi | pi-signed)
     printf '%s' '__PIBIN____PITUIMODE____PIAPPROVE____PIEXCLUDE____PIRESUME__'
     if [ "$kind" = secondmate ]; then
@@ -3084,15 +3092,16 @@ launch_template() {
   # session_stop continuation. The busy extension is the exception: it lives
   # outside the home, so discovery never sees it, and -e is the only load.
   omp)
-    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPBIN____OMPPROFILE__ --config __OMPWORKERCFG__ --auto-approve --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG__-e __OMPEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPBIN____OMPPROFILE__ --config __OMPWORKERCFG__ __OMPAPPROVAL__ --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG__-e __OMPEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     ;;
   # agy (Antigravity CLI): --prompt-interactive "<brief>" starts the supervised
   # interactive session and auto-submits it, so the brief rides the launch
   # command (verified: a multi-line brief submitted itself with no extra Enter,
   # agy 1.2.0). --model takes the bare catalog id from `agy models`
   # (gemini-3.8-flash-high, never the unlisted bare gemini-3.8-flash).
-  # --effort takes low|medium|high. --dangerously-skip-permissions
-  # auto-approves every tool call, which an unattended crewmate needs.
+  # --effort takes low|medium|high. __AGYPERM__ is --dangerously-skip-permissions
+  # by default, or sandboxed auto mode when config/agy-permission-mode says
+  # sandbox (bin/fm-harness-permission-lib.sh owns the tokens).
   # Every task worktree is a fresh path, so agy would show a folder-trust
   # dialog ("Do you trust the contents of this project?") and no launch flag
   # suppresses it (agy 1.2.0 --help lists none). Left unanswered, the turn
@@ -3109,7 +3118,7 @@ launch_template() {
   # TUI), so bin/fm-harness.sh must not read an agy worker as its launcher.
   # agy exposes no hook surface, so busy state is a rendered-tail fallback
   # (bin/fm-busy-lib.sh) and nothing is armed below.
-  agy) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --prompt-interactive "$(__OPINPUT__ encode launch-brief < __BRIEF__)" __MODELFLAG____EFFORTFLAG__--dangerously-skip-permissions' ;;
+  agy) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --prompt-interactive "$(__OPINPUT__ encode launch-brief < __BRIEF__)" __MODELFLAG____EFFORTFLAG____AGYPERM__' ;;
   # kiro (Kiro CLI, V2 engine): a positional prompt starts the supervised
   # interactive session and auto-submits the brief (verified: a positional
   # brief submitted itself with no extra Enter, kiro-cli 2.21.4). --agent-engine
@@ -3474,7 +3483,7 @@ fi
 # if this launch cannot honor the list. Secondmate agents are not covered.
 EXCLUDE_TOOLS=
 if [ "$KIND" != secondmate ]; then
-  EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG") || exit 1
+  EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG" "${WT:-${PROJ:-.}}") || exit 1
 fi
 
 case "$HARNESS" in
@@ -4230,6 +4239,24 @@ claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
     out="$out--add-dir $(shell_quote "$d") "
   done
   printf '%s' "$out"
+}
+
+# The agy sandbox grants: the task's Firstmate channels (the whole state
+# directory, because the status log is a file there; the task's data
+# directory; the code root's skills) plus the worktree's Git common directory,
+# without which a sandboxed worker cannot commit. Every path resolves to a real
+# directory or the launch stops.
+agy_sandbox_perm_flags() {  # <state-dir> <data-dir> <code-root> <task-id> <worktree>
+  local state_dir=$1 data_dir=$2 code_root=$3 id=$4 wt=$5 out='--mode auto --sandbox ' d common
+  local dirs=()
+  mkdir -p "$state_dir/operational-inbox" "$state_dir/$id.inbox/handled" "$data_dir/$id" || return 1
+  common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  dirs=("$state_dir" "$data_dir/$id" "$code_root/.agents/skills" "$common")
+  for d in "${dirs[@]}"; do
+    d=$(cd "$d" 2>/dev/null && pwd -P) || return 1
+    out="$out--add-dir $(shell_quote "$d") "
+  done
+  printf '%s' "${out% }"
 }
 
 resolved_existing_dir() {
@@ -8032,6 +8059,27 @@ case "$LAUNCH" in
   LAUNCH=${LAUNCH//__CLAUDEADDDIRS__/$CLAUDE_ADD_DIRS}
   ;;
 esac
+# Worker permission modes (bin/fm-harness-permission-lib.sh owns the tokens).
+case "$LAUNCH" in
+*__AGYPERM__*)
+  if [ "$AGY_PERMISSION_MODE" = sandbox ]; then
+    AGY_PERM=$(agy_sandbox_perm_flags "$STATE" "$DATA" "$FM_ROOT" "$ID" "$WT") || {
+      echo "error: could not resolve the sandbox grants for $ID's agy launch" >&2
+      exit 1
+    }
+  else
+    AGY_PERM='--dangerously-skip-permissions'
+  fi
+  LAUNCH=${LAUNCH//__AGYPERM__/$AGY_PERM}
+  ;;
+esac
+OPENCODE_PERM='{"*":"allow"}'
+[ "$OPENCODE_PERMISSION_MODE" != ask ] \
+  || OPENCODE_PERM='{"*":"ask","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow"}'
+LAUNCH=${LAUNCH//__OPENCODEPERM__/$OPENCODE_PERM}
+OMP_APPROVAL='--auto-approve'
+[ "$OMP_PERMISSION_MODE" != ask ] || OMP_APPROVAL='--approval-mode always-ask-cached'
+LAUNCH=${LAUNCH//__OMPAPPROVAL__/$OMP_APPROVAL}
 # abacusai takes the same task-channel grants through its own --add-dir.
 case "$LAUNCH" in
 *__ABACUSADDDIRS__*)

@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker permission modes](#worker-permission-modes-configagy-permission-mode-configopencode-permission-mode-configomp-permission-mode), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
@@ -2049,6 +2049,28 @@ A `backend=t3code` task refuses before any change, because T3 already runs it at
 Generic login failures do not establish a defeated bypass, and managed hook review remains a separate operator decision.
 Neither fallback is unrestricted execution, and Firstmate does not change vendor or security-agent settings.
 
+## Worker permission modes (config/agy-permission-mode, config/opencode-permission-mode, config/omp-permission-mode)
+
+Each optional local, gitignored file selects how that harness's crewmates, scouts, and relaunches are launched.
+An absent file, or `bypass`, keeps the unrestricted launch so an unconfigured home is unchanged.
+
+| File | Non-bypass token | Launch | Supervised dispatch |
+| --- | --- | --- | --- |
+| `config/agy-permission-mode` | `sandbox` | `--mode auto --sandbox` plus `--add-dir` for this home's `state/`, the task's `data/<id>`, the code root's `.agents/skills`, and the worktree's Git common directory | Eligible for `local-only` work |
+| `config/opencode-permission-mode` | `ask` | A permission map that allows reads and edits and asks for everything else | Attended only |
+| `config/omp-permission-mode` | `ask` | `--approval-mode always-ask-cached` in place of `--auto-approve` | Attended only |
+
+The agy sandbox lets the worker edit its worktree, commit, and report status without prompts, while writes elsewhere and all network use fail inside the sandbox unless someone approves agy's request to leave it.
+So `git push`, `gh`, and the no-mistakes pipeline cannot run from a sandboxed agy worker, and a ship on a publishing delivery mode stops at its first push.
+The whole `state/` directory is granted because a worker's status log is a file there.
+OpenCode and omp have no unattended reviewer, so their asking modes park the worker on each shell command until someone answers in its pane; use them only for attended work.
+Muse has no supervised mode: its sandbox cannot grant the Firstmate channels or Git data outside the worktree, and with the sandbox off its approval judge passed a destructive command unprompted, so Muse stays bypass-only and is ineligible where policy forbids unrestricted approval.
+
+`bin/fm-spawn.sh` reads all three files before any spawn or relaunch mutation, whatever harness the spawn selects.
+Any other content, an unreadable or non-regular file, or a dangling symlink refuses the launch instead of falling back to bypass.
+Changes take effect at the next launch without a restart, and the files are not inherited into secondmate homes.
+`bin/fm-harness-permission-lib.sh` owns the tokens and mechanics.
+
 ## Worker tool exclusions (config/crew-exclude-tools)
 
 The optional local, gitignored `config/crew-exclude-tools` hides named tools from this home's ship and scout workers, for example to keep an MCP server's write tools out of reach while its read tools stay available, or to stop sending the schemas of tools a worker never calls with every model request.
@@ -2067,6 +2089,7 @@ It does not apply to a secondmate's own agent, which neither reads nor refuses o
 | --- | --- |
 | `claude` | Launches with `--disallowedTools '<names>'`, so each listed tool's schema is absent from every model request, not only denied at call time. An entry may also be an MCP server name such as `mcp__<server>`, which hides all of that server's tools. Applies to every ship and scout spawn and relaunch. |
 | `pi`, `pi-signed` | Hides listed tool names, MCP tools included, on every ship and scout spawn and relaunch. |
+| `agy` | agy cannot hide tools, so the launch proceeds only when no listed tool can exist in the worker: every entry is an `mcp__` name or a capitalized Claude Code built-in name (agy's own built-ins are lowercase snake_case), and agy itself, asked from the task's directory (`agy mcp list`, `agy plugin list`), reports no MCP server configured and no plugin installed. It says so on stderr. Any other entry, server, plugin, or unreadable answer refuses the launch. |
 | Every other runtime, and a raw launch command | The launch refuses with an error naming `config/crew-exclude-tools`, because that runtime has no verified way to hide tools. |
 
 A relaunch validates the list and the replacement runtime's support before stopping the running worker, so an exclusion-list refusal preserves the running agent.
