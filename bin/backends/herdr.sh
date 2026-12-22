@@ -320,7 +320,7 @@ fm_backend_herdr_presentation_default_supported() {  # <state-dir> [<session>]
   return 1
 }
 
-# fm_backend_herdr_presentation_enabled <config-dir> [<state-dir>]: the one gate
+# fm_backend_herdr_presentation_enabled <config-dir> [<state-dir>] [<session>]: the one gate
 # bin/fm-spawn.sh consults before projecting this home's children into
 # disposable one-task workspaces (docs/herdr-backend.md "Presentation spaces"
 # owns the full contract). An explicit "off" or "on" is obeyed as written; a
@@ -328,8 +328,8 @@ fm_backend_herdr_presentation_default_supported() {  # <state-dir> [<session>]
 # and otherwise falls back to the flat layout with one warning. Sets
 # FM_BACKEND_HERDR_PRESENTATION_PREFERENCE for the new-projection boundary to
 # distinguish an unconfigured default from an explicit opt-in.
-fm_backend_herdr_presentation_enabled() {  # <config-dir> [<state-dir>]
-  local config_dir=${1:-} state_dir=${2:-} preference
+fm_backend_herdr_presentation_enabled() {  # <config-dir> [<state-dir>] [<session>]
+  local config_dir=${1:-} state_dir=${2:-} session=${3:-} preference
   preference=$(fm_backend_herdr_presentation_preference "$config_dir")
   # bin/fm-spawn.sh reads this out-parameter after sourcing this adapter.
   # shellcheck disable=SC2034
@@ -338,7 +338,7 @@ fm_backend_herdr_presentation_enabled() {  # <config-dir> [<state-dir>]
     off) return 1 ;;
     on) return 0 ;;
   esac
-  fm_backend_herdr_presentation_default_supported "$state_dir"
+  fm_backend_herdr_presentation_default_supported "$state_dir" "$session"
 }
 
 # fm_backend_herdr_workspace_label: the per-firstmate-HOME herdr workspace
@@ -2671,6 +2671,38 @@ fm_backend_herdr_agent_alive() {  # <target>
 # the safety argument). An ADOPTED workspace's caller always passes an empty
 # 4th arg, so this function never even queries for a prune candidate in that
 # case. Echoes "<tab_id> <pane_id>" on success.
+# fm_backend_herdr_worktree_open_workspace: print the id of the workspace
+# Herdr reports open on exactly <worktree> (its `worktree list`
+# open_workspace_id, which Herdr sets for workspaces its Open worktree made),
+# or nothing. Paths compare after resolving symlinks; any read or parse failure
+# prints nothing, so a caller falls back to its ordinary placement.
+fm_backend_herdr_worktree_open_workspace() {  # <session> <worktree>
+  local session=$1 wt=$2 real out
+  real=$(cd "$wt" 2>/dev/null && pwd -P) || return 1
+  out=$(fm_backend_herdr_cli "$session" worktree list --cwd "$real" 2>/dev/null) || return 1
+  printf '%s' "$out" | jq -r --arg a "$real" --arg b "$wt" '
+    [.result.worktrees[]? | select((.path == $a or .path == $b) and ((.open_workspace_id // "") != ""))
+     | .open_workspace_id][0] // empty' 2>/dev/null
+}
+
+# fm_backend_herdr_worktree_own_workspace: create a workspace for <worktree>
+# alone, without moving focus, and print "<workspace_id>\t<seeded_tab_id>" from
+# this call's own response. Herdr ties a workspace to the checkout it starts in,
+# so fm_backend_herdr_worktree_open_workspace finds it again; ask that first, or
+# a repeat makes a second one. Not Herdr's `worktree open`, which refuses a
+# linked checkout as its source and opens the repository's workspace as well.
+fm_backend_herdr_worktree_own_workspace() {  # <session> <worktree> <workspace-label>
+  local session=$1 wt=$2 label=$3 real out ws tab focus_before
+  real=$(cd "$wt" 2>/dev/null && pwd -P) || return 1
+  focus_before=$(fm_backend_herdr_projection_focus_snapshot "$session") || return 1
+  out=$(fm_backend_herdr_cli "$session" workspace create --cwd "$real" --label "$label" --no-focus 2>/dev/null) || return 1
+  fm_backend_herdr_projection_focus_restore "$session" "$focus_before" "workspace create" || true
+  ws=$(printf '%s' "$out" | jq -r '.result.workspace.workspace_id // empty' 2>/dev/null)
+  tab=$(printf '%s' "$out" | jq -r '.result.tab.tab_id // empty' 2>/dev/null)
+  [ -n "$ws" ] && [ -n "$tab" ] || return 1
+  printf '%s\t%s' "$ws" "$tab"
+}
+
 fm_backend_herdr_create_task() {  # <container> <label> <cwd> <seeded_default_tab_id>
   local container=$1 label=$2 cwd=$3 seeded_tab_id=${4:-} session wsid list dup_tabs dup dup_pane dup_tab_ids out tab_id pane_id remaining_dup_tabs
   session=${container%%:*}

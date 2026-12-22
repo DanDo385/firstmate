@@ -70,6 +70,13 @@ A successful `exit` leaves a park record at `state/<id>.control-parked`.
 In a home that opted in with [`config/control-park-stale-bound`](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound), while the record stands and the endpoint holds no agent, the watcher treats that stop as deliberate rather than stale: it raises no alarm for the parked endpoint and rechecks it once per long pause cadence.
 Any relaunch, whether `relaunch` here or a direct `bin/fm-spawn.sh <id> --relaunch`, drops the record before the replacement agent starts, and teardown drops it too.
 
+On Herdr, `exit --close-terminal` on a ship or scout also closes the task's terminal after the stop, and `config/control-park-close-terminal` makes that this home's default for every `exit`; the stopped task keeps everything that matters elsewhere: its checkout, branch, uncommitted changes, lease, inbox, and task record stay exactly as they were, and Herdr's Open worktree keeps listing the checkout.
+The close happens only when the endpoint is provably just that terminal: the backend's lone-idle-shell proof holds with no child process, the pane sits in the recorded worktree, it is alone in a tab that is the task's own (labelled `fm-<id>`, or the only tab of a workspace labelled for the task), it is not the pane running the command, and it is not the tab a person is viewing (the active tab while a Herdr client is attached, or when that cannot be proven).
+It goes through the backend's focus-preserving close under the session's presentation lock, appends `terminal=closed` to the park record, and otherwise leaves the terminal open with a one-line reason; the exit has already succeeded either way.
+Without the option or the file, `exit` keeps the terminal exactly as the verb table above says.
+`relaunch` reclaims a closed task as described in [Reclaiming a task whose endpoint is gone](#reclaiming-a-task-whose-endpoint-is-gone).
+When the checkout has meanwhile been reopened through Herdr's Open worktree, the replacement's tab joins that workspace instead of a new one, so one checkout never has two workspaces.
+
 **Teardown and discard are not verbs and will not become verbs.**
 `exit` stops an agent and preserves everything else.
 Removing a worktree, closing an endpoint, or discarding work stays with [`bin/fm-teardown.sh`](../bin/fm-teardown.sh), which owns the landed-work test.
@@ -160,6 +167,9 @@ What a reclaim is not:
 
 A Rex reclaim opens the new tab in the exact Rex session the record names, focus-safe, and falls back to the ordinary placement only when that session is itself gone.
 A bare-shell tab left behind by an earlier reclaim that refused before the record was republished carries the same block label, and the next Rex reclaim closes it before opening the new tab, whether that tab lands in the recorded session or the fallback placement; a non-shell program in such a tab refuses the reclaim instead.
+
+When [presentation spaces](herdr-backend.md#presentation-spaces) are on, the replacement gets its own workspace, separate from the reclaiming seat's.
+The shared-workspace placement described below applies when they are off, or after a printed warning when that workspace could not be opened.
 
 The re-created tab is opened in the herdr session the record names, never in whichever session the recovering seat happens to sit in - relocating a task onto another herdr server would be an identity change published as a self-consistent but wrong record.
 A seat that *claims* a herdr launcher pane belonging to a different session is refused rather than allowed to place the endpoint somewhere else, so reclaim such a task from a seat in the recorded session.

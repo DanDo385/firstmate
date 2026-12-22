@@ -3432,6 +3432,48 @@ test_herdr_rebind_stays_in_the_recorded_session() {
   pass "reclaim: a herdr rebind is created in the session the record names, never the ambient one"
 }
 
+test_herdr_rebind_gives_the_restarted_task_its_own_workspace() {
+  local dir out rc=0 log
+  herdr_case_or_skip gone-herdr-own rl74 fmlab '%none' || {
+    echo "skip - herdr rebind needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  dir=$HERDR_CASE_DIR
+  mkdir -p "$dir/home/config"
+  printf 'on\n' > "$dir/home/config/herdr-presentation-spaces"
+  # One focused workspace, the supervisor's, so the focus snapshot has an answer.
+  sed -i.bak 's|{"result":{"workspaces":\[\]}}|{"result":{"workspaces":[{"workspace_id":"wsup","label":"supervisor","focused":true,"active_tab_id":"tabsup"}]}}|' \
+    "$dir/fakebin/herdr"
+  sed -i.bak "s|^  'tab list')\$|  'tab list') if [ \"\$4\" = wsup ]; then printf '{\"result\":{\"tabs\":[{\"tab_id\":\"tabsup\",\"focused\":true}]}}'; exit 0; fi|" \
+    "$dir/fakebin/herdr"
+  out=$(run_spawn "$dir" rl74 --relaunch --harness claude) || rc=$?
+  log=$(cat "$dir/fake/herdr-log")
+  expect_code 0 "$rc" "a stopped task should restart into its own workspace"$'\n'"$out"$'\n'"$log"
+  assert_contains "$log" "--label └ rl74 --no-focus --session fmlab" \
+    "the restarted task must get a workspace named for it, without moving focus"
+  [ "$(meta_field "$dir" rl74 herdr_workspace_id)" = wsnew ] \
+    || fail "the record must name the task's own workspace, got $(meta_field "$dir" rl74 herdr_workspace_id)"
+  [ "$(grep -c '^workspace create' "$dir/fake/herdr-log")" = 1 ] \
+    || fail "exactly one workspace must be created: $log"
+  pass "reclaim: with presentation on, a restarted task gets its own workspace, not a tab beside the supervisor"
+}
+
+test_herdr_rebind_says_when_it_falls_back_to_the_shared_workspace() {
+  local dir out rc=0
+  herdr_case_or_skip gone-herdr-shared rl75 fmlab '%none' || {
+    echo "skip - herdr rebind needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  dir=$HERDR_CASE_DIR
+  mkdir -p "$dir/home/config"
+  printf 'on\n' > "$dir/home/config/herdr-presentation-spaces"
+  # No focused workspace to protect, so no dedicated workspace can be opened.
+  out=$(run_spawn "$dir" rl75 --relaunch --harness claude) || rc=$?
+  expect_code 0 "$rc" "the restart must still go ahead"$'\n'"$out"
+  assert_contains "$out" "could not open a workspace for rl75" "the fallback must be reported"
+  pass "reclaim: a restart that cannot get its own workspace says so and uses the shared one"
+}
+
 # A Rex Server stop discards the session, so the recorded block reads gone and
 # the relaunch rebinds into a fresh block. Runs against the shared stateful rex
 # fake (tests/rex-fake-fixture.sh); the real rex CLI is never called.
@@ -3970,6 +4012,8 @@ test_herdr_relaunch_resumes_only_the_registered_pi_session
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server
 test_herdr_exit_reports_already_stopped_when_the_pane_outlived_its_server
 test_herdr_rebind_stays_in_the_recorded_session
+test_herdr_rebind_gives_the_restarted_task_its_own_workspace
+test_herdr_rebind_says_when_it_falls_back_to_the_shared_workspace
 test_herdr_reclaim_refuses_an_agent_that_came_back
 test_rex_claude_relaunch_resumes_the_recorded_conversation
 test_rex_claude_relaunch_keeps_the_recorded_pr_identity

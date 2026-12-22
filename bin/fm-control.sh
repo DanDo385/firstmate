@@ -3,12 +3,16 @@
 # lifecycle verbs addressed to an exact task id.
 #
 # Usage: fm-control.sh <task-id> interrupt
-#        fm-control.sh <task-id> exit
+#        fm-control.sh <task-id> exit [--close-terminal]
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
 #                                         (--note <text> | --note-file <path>)
 #        --discard-composer (exit and relaunch) deletes text proven pending
 #                           in the agent's composer before the exit command
+#        --close-terminal (exit, Herdr ship or scout only) also closes the
+#                           stopped task's provably idle terminal, keeping its
+#                           checkout and records; config/control-park-close-terminal
+#                           makes it this home's default (close_parked_terminal)
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
 # DATA plane: conversational text for the agent to read, always routing-marked
@@ -295,6 +299,7 @@ ACCOUNT_SET=0
 NOTE=
 NOTE_SET=0
 DISCARD_COMPOSER=0
+CLOSE_TERMINAL=0
 control_want_value=
 for control_arg in "$@"; do
   if [ -n "$control_want_value" ]; then
@@ -328,6 +333,7 @@ for control_arg in "$@"; do
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
     --discard-composer) DISCARD_COMPOSER=1 ;;
+    --close-terminal) CLOSE_TERMINAL=1 ;;
     --note-file) control_want_value=note_file ;;
     --note-file=*)
       [ -f "${control_arg#--note-file=}" ] || die "--note-file '${control_arg#--note-file=}' is not a readable file"
@@ -342,6 +348,7 @@ if [ -n "$control_want_value" ]; then
   die "--$control_want_value requires a value"
 fi
 
+[ "$CLOSE_TERMINAL" = 0 ] || [ "$VERB" = exit ] || die "--close-terminal applies to 'exit' only"
 if [ "$VERB" != relaunch ]; then
   [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
     || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
@@ -827,6 +834,68 @@ record_control_park() {  # <outcome>
   fi
   rm -f "$tmp"
   return 1
+}
+
+# Asked for (--close-terminal, or config/control-park-close-terminal as the
+# home's default), a parked ship or scout on Herdr gives up its terminal: its
+# checkout, branch, lease, inbox and task record carry the work, Herdr's Open
+# worktree lists the checkout, and `relaunch` reclaims the task into a fresh
+# endpoint (or the workspace Herdr reopened) when the old one is gone. So after
+# a successful exit, close the task's terminal when it is provably only that:
+# the endpoint's lone idle shell with no child process (the backend's single
+# idle-shell proof), in the recorded worktree, alone in a tab that is the
+# task's own (labelled fm-<id>, or the only tab of a workspace labelled for the
+# task), never this process's own pane, and never the tab a person is viewing
+# (the backend's mutation gate: the active tab with a foreground client attached,
+# or unprovable either way). The close goes through the backend's
+# focus-preserving path under the session's presentation lock. Any doubt leaves
+# the terminal open with a warning; the exit itself has already succeeded.
+# Without either, exit keeps the terminal exactly as before.
+close_parked_terminal() {
+  local session pane ws tab panes tabs real_wt cwd shell_pid label tab_label lock
+  [ "$CLOSE_TERMINAL" = 1 ] || [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/control-park-close-terminal" ] || return 0
+  [ "$BACKEND" = herdr ] && [ "$KIND" != secondmate ] || return 0
+  session=${T%%:*}; pane=${T#*:}; ws=${pane%%:*}
+  keep() { echo "fm-control: $ID's stopped terminal was left open: $1" >&2; return 0; }
+  [ "$pane" != "${HERDR_PANE_ID:-}" ] || { keep "it is this command's own pane"; return 0; }
+  declare -F fm_backend_herdr_cli >/dev/null 2>&1 || fm_backend_source herdr >/dev/null 2>&1 \
+    || { keep "the Herdr adapter could not be loaded"; return 0; }
+  real_wt=$(cd "$WT" 2>/dev/null && pwd -P) || { keep "its worktree is not readable"; return 0; }
+  panes=$(fm_backend_herdr_cli "$session" pane list --workspace "$ws" 2>/dev/null) || { keep "its workspace could not be read"; return 0; }
+  tab=$(printf '%s' "$panes" | jq -r --arg p "$pane" '.result.panes[]? | select(.pane_id == $p) | .tab_id' 2>/dev/null)
+  cwd=$(printf '%s' "$panes" | jq -r --arg p "$pane" '.result.panes[]? | select(.pane_id == $p) | .cwd' 2>/dev/null)
+  [ -n "$tab" ] || { keep "its pane is not listed"; return 0; }
+  [ "$(cd "$cwd" 2>/dev/null && pwd -P)" = "$real_wt" ] || { keep "its pane is not in the task's worktree"; return 0; }
+  [ "$(printf '%s' "$panes" | jq --arg t "$tab" '[.result.panes[]? | select(.tab_id == $t)] | length')" = 1 ] \
+    || { keep "its tab holds other panes"; return 0; }
+  tabs=$(fm_backend_herdr_cli "$session" tab list --workspace "$ws" 2>/dev/null) || { keep "its tabs could not be read"; return 0; }
+  tab_label=$(printf '%s' "$tabs" | jq -r --arg t "$tab" '.result.tabs[]? | select(.tab_id == $t) | .label' 2>/dev/null)
+  label=$(fm_backend_herdr_cli "$session" workspace list 2>/dev/null \
+    | jq -r --arg w "$ws" '.result.workspaces[]? | select(.workspace_id == $w) | .label' 2>/dev/null)
+  if [ "$tab_label" != "$LABEL" ]; then
+    case "$label" in "└ $ID · "*) ;; *) keep "its tab is not the task's own"; return 0 ;; esac
+    [ "$(printf '%s' "$tabs" | jq '.result.tabs | length')" = 1 ] || { keep "its workspace holds other tabs"; return 0; }
+  fi
+  shell_pid=$(fm_backend_herdr_pane_idle_shell_pid "$session" "$pane" 2>/dev/null) \
+    || { keep "its pane is not a lone idle shell"; return 0; }
+  [ -n "$shell_pid" ] || { keep "its pane is not a lone idle shell"; return 0; }
+  lock=$(fm_backend_herdr_presentation_session_lock_path "$session" 2>/dev/null) || { keep "the session lock path is unavailable"; return 0; }
+  fm_lock_try_acquire "$lock" || { keep "another operation holds the session lock"; return 0; }
+  if ! fm_backend_herdr_projection_target_tab_mutation_allowed "$session" "$tab" 2>/dev/null; then
+    fm_lock_release "$lock" || true
+    keep "a person may be viewing it"
+    return 0
+  fi
+  # The gate's focus snapshot is only this check's; the close takes its own.
+  FM_BACKEND_HERDR_PROJECTION_MUTATION_FOCUS=
+  fm_backend_herdr_projection_close_pane_focus_preserving "$session" "$pane" || true
+  fm_lock_release "$lock" || true
+  if [ "$(fm_backend_herdr_pane_presence_state "$session" "$pane" 2>/dev/null)" = dead ]; then
+    printf 'terminal=closed\n' >> "$STATE/$ID.control-parked" 2>/dev/null || true
+    echo "fm-control: closed $ID's stopped terminal; its checkout, branch and task record are kept (relaunch reclaims it)" >&2
+  else
+    keep "the close could not be confirmed"
+  fi
 }
 
 # --discard-composer: delete text the composer read proved pending, one clear
@@ -1524,8 +1593,11 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit)
-    record_control_park "$result" \
-      || echo "fm-control: warning: $ID stopped, but its park record could not be written; the watcher may still alarm on its idle endpoint" >&2
+    if record_control_park "$result"; then
+      [ "$result" = endpoint-gone ] || close_parked_terminal
+    else
+      echo "fm-control: warning: $ID stopped, but its park record could not be written; the watcher may still alarm on its idle endpoint" >&2
+    fi
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"
     ;;
   relaunch)

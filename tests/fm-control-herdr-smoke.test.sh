@@ -49,9 +49,16 @@ SESSION="fm-lab-control-smoke-$$"
 export HERDR_SESSION="$SESSION"
 SCRATCH=
 LAB_PREPARED=0
+VIEWER_STARTED=0
 cleanup_all() {
   local status=$? cleanup_status=0
   trap - EXIT
+  if [ "$VIEWER_STARTED" = 1 ]; then
+    fm_herdr_lab_viewer stop "$SESSION" >/dev/null 2>&1 || {
+      echo "not ok - could not detach the Herdr smoke lab viewer: $SESSION" >&2
+      cleanup_status=1
+    }
+  fi
   if [ -n "$SCRATCH" ]; then
     if [ -d "$SCRATCH/home/state/hsmoke.git-hooks" ]; then
       chmod u+w "$SCRATCH/home/state/hsmoke.git-hooks" || {
@@ -364,5 +371,109 @@ case "$SCREEN_AFTER" in
   *'/exit'*) fail "the refused /exit command appeared on the agent pane" ;;
 esac
 pass "real herdr: exit refuses an unproven or pending composer without typing an exit command"
+
+# --- exit --close-terminal: a parked task gives up its idle terminal -------
+# A second task, so the panes above stay as the earlier cases left them.
+# new_close_task <id>: a fresh agent-free task tab in the worktree, recorded.
+new_close_task() {
+  local id=$1 ids tab pane
+  ids=$(fm_backend_herdr_create_task "$CONTAINER" "fm-$id" "$WT" "") || fail "create_task failed for $id"
+  read -r tab pane <<EOF
+$ids
+EOF
+  sed -e "s|^window=.*|window=$SESSION:$pane|" -e "s|^endpoint_task_id=.*|endpoint_task_id=$id|" \
+    -e "s|^herdr_tab_id=.*|herdr_tab_id=$tab|" -e "s|^herdr_pane_id=.*|herdr_pane_id=$pane|" \
+    "$HOME_DIR/state/hsmoke.meta" > "$HOME_DIR/state/$id.meta"
+  cp -R "$HOME_DIR/data/hsmoke" "$HOME_DIR/data/$id"
+  printf '%s\n' "$pane"
+}
+HEAD_BEFORE=$(git -C "$WT" rev-parse HEAD)
+printf 'uncommitted\n' > "$WT/close-terminal-probe.txt"
+CLOSE_PANE=$(new_close_task hsclose)
+sleep 1
+OUT=$(run_control hsclose exit --close-terminal) || fail "exit --close-terminal on an agent-free pane should succeed: $OUT"
+case "$OUT" in
+  *"closed hsclose's stopped terminal"*"already-stopped hsclose"*) : ;;
+  *) fail "exit --close-terminal should close the idle terminal and report the stop, got: $OUT" ;;
+esac
+[ "$(fm_backend_herdr_pane_presence_state "$SESSION" "$CLOSE_PANE")" = dead ] \
+  || fail "exit --close-terminal left the idle task pane open"
+grep -qx 'terminal=closed' "$HOME_DIR/state/hsclose.control-parked" \
+  || fail "the park record does not note the closed terminal"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$HEAD_BEFORE" ] && [ -f "$WT/close-terminal-probe.txt" ] \
+  || fail "closing the terminal changed the worktree"
+[ "$(fm_backend_herdr_pane_presence_state "$SESSION" "$PANE_ID")" = present ] \
+  || fail "closing one task's terminal touched another task's pane"
+pass "real herdr: exit --close-terminal closes only the idle task terminal and keeps the worktree and records"
+
+# A tab that holds a second pane is not provably the task's own terminal.
+TWO_PANE=$(new_close_task hstwo)
+herdr pane split "$TWO_PANE" --direction right --no-focus --session "$SESSION" >/dev/null 2>&1 \
+  || fail "could not split the second task's pane"
+sleep 1
+OUT=$(run_control hstwo exit --close-terminal) || fail "exit --close-terminal should still stop successfully: $OUT"
+case "$OUT" in
+  *"stopped terminal was left open: its tab holds other panes"*) : ;;
+  *) fail "a tab with another pane should be left open with its reason, got: $OUT" ;;
+esac
+[ "$(fm_backend_herdr_pane_presence_state "$SESSION" "$TWO_PANE")" = present ] \
+  || fail "exit --close-terminal closed a pane whose tab held another pane"
+if OUT=$(run_control hstwo interrupt --close-terminal 2>&1); then
+  fail "--close-terminal must be refused outside exit: $OUT"
+fi
+pass "real herdr: exit --close-terminal leaves a shared tab open and the option applies to exit only"
+
+# A terminal a person is viewing stays open even when everything else proves it
+# idle: a real foreground client attached and sitting on the task's tab.
+if command -v python3 >/dev/null 2>&1; then
+  VIEW_PANE=$(new_close_task hsview)
+  VIEW_TAB=$(sed -n 's/^herdr_tab_id=//p' "$HOME_DIR/state/hsview.meta")
+  herdr tab focus "$VIEW_TAB" --session "$SESSION" >/dev/null 2>&1 || fail "could not focus the viewed task's tab"
+  fm_herdr_lab_viewer start "$SESSION" >/dev/null || fail "could not attach a foreground viewer to the lab session"
+  VIEWER_STARTED=1
+  sleep 1
+  OUT=$(run_control hsview exit --close-terminal) || fail "exit --close-terminal should still stop successfully: $OUT"
+  case "$OUT" in
+    *"stopped terminal was left open: a person may be viewing it"*) : ;;
+    *) fail "a viewed terminal should be left open with its reason, got: $OUT" ;;
+  esac
+  [ "$(fm_backend_herdr_pane_presence_state "$SESSION" "$VIEW_PANE")" = present ] \
+    || fail "exit --close-terminal closed the terminal a person was viewing"
+  ! grep -qx 'terminal=closed' "$HOME_DIR/state/hsview.control-parked" \
+    || fail "the park record claims a closed terminal that was kept"
+  fm_herdr_lab_viewer stop "$SESSION" >/dev/null || fail "could not detach the lab viewer"
+  VIEWER_STARTED=0
+  pass "real herdr: exit --close-terminal never closes the terminal a person is viewing"
+else
+  echo "skip - the viewed-terminal case needs python3 for the lab viewer"
+fi
+rm -f "$WT/close-terminal-probe.txt"
+
+# Reclaim reuses a workspace Herdr's own Open worktree made for the checkout:
+# the lookup names it, and names nothing for a checkout Herdr has not opened.
+[ -z "$(fm_backend_herdr_worktree_open_workspace "$SESSION" "$PROJ")" ] \
+  || fail "the open-workspace lookup named a workspace for a checkout Herdr never opened"
+OPENED=$(herdr worktree open --cwd "$PROJ" --path "$WT" --label hs-native --session "$SESSION" 2>/dev/null \
+  | jq -r '.result.workspace.workspace_id // empty')
+[ -n "$OPENED" ] || fail "herdr worktree open did not open the task worktree"
+[ "$(fm_backend_herdr_worktree_open_workspace "$SESSION" "$WT")" = "$OPENED" ] \
+  || fail "the open-workspace lookup did not name the workspace Herdr opened for the worktree"
+pass "real herdr: the reclaim lookup names the workspace Herdr's Open worktree made, and nothing otherwise"
+
+# With no such workspace, a reclaim opens one for the checkout alone: outside the
+# supervisor's workspace, holding only the task's tab once the seeded one goes,
+# and found again rather than duplicated on a retry.
+OWN_WT="$SCRATCH/own-wt"
+git -C "$PROJ" worktree add -q -b own-ws "$OWN_WT" || fail "could not add the second worktree"
+OWN=$(fm_backend_herdr_worktree_own_workspace "$SESSION" "$OWN_WT" "└ hsown") || fail "no dedicated workspace was opened"
+OWN_WS=${OWN%%$'\t'*} OWN_SEED=${OWN#*$'\t'}
+[ -n "$OWN_WS" ] && [ -n "$OWN_SEED" ] || fail "the dedicated workspace returned incomplete ids: $OWN"
+[ "$OWN_WS" != "${CONTAINER#*:}" ] || fail "the dedicated workspace is the supervisor's own"
+fm_backend_herdr_create_task "$SESSION:$OWN_WS" fm-hsown "$OWN_WT" "$OWN_SEED" >/dev/null || fail "no task tab in the dedicated workspace"
+[ "$(herdr tab list --workspace "$OWN_WS" --session "$SESSION" | jq -r '[.result.tabs[].label] | join(",")')" = fm-hsown ] \
+  || fail "the dedicated workspace holds more than the task's tab"
+[ "$(fm_backend_herdr_worktree_open_workspace "$SESSION" "$OWN_WT")" = "$OWN_WS" ] \
+  || fail "the reclaim lookup does not find the dedicated workspace, so a retry would duplicate it"
+pass "real herdr: a reclaimed task gets its own workspace, separate from the supervisor's, exactly once"
 
 fm_backend_herdr_kill "$SESSION:$PANE_ID" 2>/dev/null || true

@@ -4024,6 +4024,13 @@ Once `FM_PAUSE_RESURFACE_SECS` has passed since the park, it surfaces once per t
 A live agent at the endpoint ignores the record, any relaunch drops it, and teardown removes it ([`agent-control.md`](agent-control.md)).
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Close parked terminals (config/control-park-close-terminal)
+
+The optional local, gitignored `config/control-park-close-terminal` presence flag makes every `bin/fm-control.sh exit` of a Herdr ship or scout also close the stopped task's terminal, as `exit --close-terminal` does for one call.
+The close happens only when the terminal is provably an idle shell in the task's own tab, and it keeps the checkout, branch, lease, inbox, and task record; Herdr's Open worktree keeps listing the checkout and `relaunch` reclaims the task ([`agent-control.md`](agent-control.md) owns the conditions).
+With the file absent, `exit` keeps the terminal.
+It is home-local and is not inherited by secondmate homes.
+
 ## Heartbeat progress sweep (config/progress-sweep)
 
 The optional local, gitignored `config/progress-sweep` presence flag opts this home into the watcher heartbeat's orphan sweep.

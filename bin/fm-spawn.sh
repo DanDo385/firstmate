@@ -5299,11 +5299,11 @@ EOF
     # that argument). tmux and every secondmate were already refused, and rex
     # took the branch above, so there is no dispatch left to make.
     #
-    # This deliberately uses the FLAT container shape rather than Herdr's
-    # presentation projection: projection is a presentation-only layout that is
-    # never endpoint or ownership authority, and flat is already the documented
-    # fallback for every recovery it cannot bind exactly
-    # (docs/herdr-backend.md "Presentation spaces").
+    # A home that shows each task in its own workspace gets one here too, so a
+    # restarted worker never lands among the supervisor's own tabs. It is not the
+    # presentation projection, which binds a journal this recovery cannot prove.
+    # Otherwise, or if Herdr refuses, the FLAT container shape is the documented
+    # fallback (docs/herdr-backend.md "Presentation spaces").
     #
     # KNOWN LIMITATION (bead fm-herdr-rebind-leak-20260913): the tab minted
     # below is registered with no abort cleanup, so a later refusal leaves that
@@ -5318,6 +5318,20 @@ EOF
     # onto another herdr server - an identity change, published as a
     # self-consistent but wrong record.
     HERDR_REBIND_SES=${RELAUNCH_TARGET%%:*}
+    # A checkout someone already reopened through Herdr's own Open worktree
+    # keeps its workspace: the replacement's tab joins that workspace instead of
+    # a second endpoint in the container, so one checkout never gets two
+    # workspaces (fm_backend_herdr_worktree_open_workspace owns the lookup).
+    HERDR_REBIND_OPEN_WS=$(fm_backend_herdr_worktree_open_workspace "$HERDR_REBIND_SES" "$WT" 2>/dev/null) || HERDR_REBIND_OPEN_WS=
+    HERDR_REBIND_OWN=
+    if [ -n "$HERDR_REBIND_OPEN_WS" ]; then
+      HERDR_CONTAINER_RAW="$HERDR_REBIND_SES:$HERDR_REBIND_OPEN_WS"$'\t'
+    elif fm_backend_herdr_presentation_enabled "$CONFIG" "$STATE" "$HERDR_REBIND_SES" &&
+      fm_backend_herdr_server_ensure "$HERDR_REBIND_SES" &&
+      { HERDR_REBIND_OWN=$(fm_backend_herdr_worktree_own_workspace "$HERDR_REBIND_SES" "$WT" "└ $ID") ||
+        { echo "warning: herdr could not open a workspace for $ID; it restarts as a tab in the shared workspace" >&2; false; }; }; then
+      HERDR_CONTAINER_RAW="$HERDR_REBIND_SES:$HERDR_REBIND_OWN"
+    else
     HERDR_CONTAINER_RAW=$(HERDR_PANE_ID="$RELAUNCH_LAUNCHER_PANE_ID" \
       fm_backend_herdr_container_ensure "$PROJ_ABS" launcher-home "$HERDR_REBIND_SES") || {
       # container_ensure returns 1 for several unrelated reasons - a failed
@@ -5342,6 +5356,7 @@ EOF
       fi
       exit 1
     }
+    fi
     CONTAINER=${HERDR_CONTAINER_RAW%%$'\t'*}
     HERDR_SEEDED_DEFAULT_TAB_ID=${HERDR_CONTAINER_RAW#*$'\t'}
     HERDR_SES=${CONTAINER%%:*}
