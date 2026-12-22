@@ -641,6 +641,14 @@ test_entry_without_spend_records_the_live_worker_count_never_below_the_floor() {
   assert_contains "$out" 'Spend cap: 6 concurrent workers.' 'the announcement carries the live count'
   assert_contains "$out" '  spend cap: 6 concurrent workers' 'the read-back carries the live count'
 
+  # A deliberately stopped task runs no agent, so it is not spend.
+  : > "$home/state/task-1.control-parked"
+  : > "$home/state/task-2.control-parked"
+  [ "$(contract "$home" live-workers)" = 4 ] \
+    || fail "live-workers counted stopped tasks: $(contract "$home" live-workers)"
+  [ "$(contract "$home" field spend_max_concurrent_workers)" = 6 ] \
+    || fail "stopping tasks changed the recorded cap"
+
   home=$(make_home spend-live-below)
   fm_write_meta "$home/state/task-1.meta" "window=fm-task-1" "kind=ship"
   fm_write_meta "$home/state/mate-1.meta" "window=remote:mate-1" "kind=secondmate"

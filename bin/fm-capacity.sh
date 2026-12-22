@@ -26,13 +26,21 @@
 # list in this fixed order:
 #   capacity: free_lanes=<N|unknown> reason=<reason> lanes=<N> target=<N|none|invalid>
 #     secondmates=<N> load1=<X|unknown> cores=<N|unknown>
-#     mem_free_pct=<N|unknown> disk_free_mb=<N|unknown>
-# (one physical line). A short human summary follows it. load1, cores,
+#     mem_free_pct=<N|unknown> disk_free_mb=<N|unknown> [retained=<N>]
+# (one physical line; retained= appears only when it is above 0, after any
+# auto-mode mode= and budget=, so a home with nothing retained prints the
+# historical line byte for byte). A short human summary follows it. load1, cores,
 # mem_free_pct and disk_free_mb are always this host's own probes.
 #
 # lanes counts task metadata records whose kind is not secondmate (ship and
 # scout work, including records not yet reconciled after an endpoint died).
 # secondmates counts persistent secondmates separately; they hold no lane.
+# retained counts ship and scout records Firstmate deliberately stopped
+# (state/<id>.control-parked, left by `fm-control.sh <id> exit` and removed by
+# any relaunch or cleanup); their checkout, branch, and task record are kept,
+# but they run no agent, so they hold no lane either. Restart one through
+# `fm-control.sh <id> relaunch`, which drops the park record and so returns it
+# to lanes; an agent started by hand in a parked terminal is not counted.
 #
 # target is the cap from config/lane-capacity. Absent means no target, so
 # free_lanes=unknown reason=no-target and the counts are still printed. A
@@ -304,12 +312,15 @@ fi
 # --- lanes ------------------------------------------------------------------
 lanes=0
 secondmates=0
+retained=0
 pr_ready=0
 lane_ids=
 for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
   if grep -qx 'kind=secondmate' "$meta" 2>/dev/null; then
     secondmates=$((secondmates + 1))
+  elif [ -e "${meta%.meta}.control-parked" ]; then
+    retained=$((retained + 1))
   else
     lanes=$((lanes + 1))
     lane_ids="$lane_ids$(basename "$meta" .meta)
@@ -1182,8 +1193,10 @@ if [ "$mode" = report ]; then
   elif [ "$cap_mode" = auto ]; then
     auto_tail=" mode=auto budget=unknown"
   fi
-  printf 'capacity: free_lanes=%s reason=%s lanes=%s target=%s secondmates=%s load1=%s cores=%s mem_free_pct=%s disk_free_mb=%s%s\n' \
-    "$free_lanes" "$reason" "$lanes" "$target" "$secondmates" "$load1" "$cores" "$mem_free_pct" "$disk_free_mb" "$auto_tail"
+  retained_tail=''
+  [ "$retained" -eq 0 ] || retained_tail=" retained=$retained"
+  printf 'capacity: free_lanes=%s reason=%s lanes=%s target=%s secondmates=%s load1=%s cores=%s mem_free_pct=%s disk_free_mb=%s%s%s\n' \
+    "$free_lanes" "$reason" "$lanes" "$target" "$secondmates" "$load1" "$cores" "$mem_free_pct" "$disk_free_mb" "$auto_tail" "$retained_tail"
 
   if [ -n "$auto_doc" ]; then
     printf '%s' "$auto_doc" | jq -r --arg lanes "$lanes" '
@@ -1205,6 +1218,7 @@ if [ "$mode" = report ]; then
     *) [ "$cap_mode" = auto ] || echo "Lanes: $lanes running of $target target, $free_lanes open." ;;
   esac
   [ "$secondmates" -eq 0 ] || echo "Secondmates: $secondmates (hold no lane)."
+  [ "$retained" -eq 0 ] || echo "Retained: $retained stopped with work kept (hold no lane)."
   mem_text="${mem_free_pct}%"; [ "$mem_free_pct" != unknown ] || mem_text=unknown
   disk_text="$disk_free_mb MB"; [ "$disk_free_mb" != unknown ] || disk_text=unknown
   echo "Host: load $load1 on $cores cores, memory free $mem_text, disk free $disk_text."
@@ -1313,7 +1327,7 @@ verdict_reasons=$pub_reasons
 
 doc=$(jq -n \
   --argjson now "$now" --arg home "$home" --arg machine "$machine" \
-  --arg lanes "$lanes" --arg pr_ready "$pr_ready" --arg lane_ids "$lane_ids" \
+  --arg lanes "$lanes" --arg pr_ready "$pr_ready" --arg lane_ids "$lane_ids" --arg retained "$retained" \
   --arg target "$target" --arg cap_status "$cap_status" --arg projects "$project_names" \
   --arg level "$level" --arg why "$pub_why" --arg basis "$basis" --arg beat_age "$beat_age_s" \
   --arg avail "$avail_gb" --arg total "$total_gb" --arg runq "$runq_per_core" \
@@ -1329,7 +1343,8 @@ doc=$(jq -n \
   def num: if . == "" then null else tonumber + 0 end;
   def lines: split("\n") | map(select(. != ""));
   {schema: "fm-lane-capacity.v1", generated_epoch: $now, home: $home, machine: $machine,
-   lanes: {count: ($lanes | tonumber), pr_ready: ($pr_ready | tonumber), ids: ($lane_ids | lines)},
+   lanes: ({count: ($lanes | tonumber), pr_ready: ($pr_ready | tonumber), ids: ($lane_ids | lines)}
+     + (if ($retained | tonumber) > 0 then {retained: ($retained | tonumber)} else {} end)),
    cap: {target: (if $cap_status == "ok" then ($target | tonumber) else null end), status: $cap_status},
    projects: ($projects | lines),
    pressure: {level: $level, why: ($why | lines), basis: $basis, beat_age_s: ($beat_age | num),

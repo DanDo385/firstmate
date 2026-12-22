@@ -243,7 +243,7 @@
 #   Project capacity: when this machine declares how many workers a project
 #   admits at once (config/project-capacity; bin/fm-project-capacity-lib.sh owns
 #   the declaration, what holds a place, and the race argument), a fresh ship or
-#   scout spawn counts the places already held while holding that same
+#   scout spawn, or a relaunch that restarts a deliberately stopped one, counts the places already held while holding that same
 #   project-identity lock - taken on every backend whenever the declaration caps
 #   any project, Orca included, because an uncapped clone's worker still holds a
 #   place for a capped clone of the same origin - and holds it through metadata
@@ -254,7 +254,7 @@
 #   Lane capacity: only when this home's config/lane-capacity declares
 #   admit-spawns (bin/fm-capacity.sh --spawn-gate-enabled answers; that script
 #   owns the declaration and the verdict), a fresh ship or
-#   scout spawn runs `fm-capacity.sh --spawn-gate` while holding the machine-wide
+#   scout spawn, or a relaunch that restarts a deliberately stopped one, runs `fm-capacity.sh --spawn-gate` while holding the machine-wide
 #   lane-admission lock in the local root home's state/ (waiting up to 120 s for
 #   it) and keeps holding it through metadata publication; a verdict that does
 #   not admit prints `deferred:` and exits 75 with the task exactly as queued,
@@ -2345,9 +2345,25 @@ fi
 if [ "$RELAUNCH" -ne 1 ]; then
   fm_lease_forbid_branch "new-task spawn (fm-spawn)" --away-relocated
 fi
+# A relaunch of a task Firstmate deliberately stopped (state/<id>.control-parked,
+# still present here because it is dropped only when the replacement is wired)
+# adds an active worker: a stopped task holds no lane, project place, or spend.
+# So it passes the same admissions as a fresh spawn, while a relaunch that
+# replaces a running worker stays exempt.
+spawn_adds_active_worker() {
+  [ "$RELAUNCH" -ne 1 ] || [ -e "$STATE/$ID.control-parked" ]
+}
+# What a deferral leaves behind, for its one-line message.
+spawn_deferred_state() {
+  if [ "$RELAUNCH" -eq 1 ]; then
+    printf '%s' 'was not restarted and stays stopped with its checkout and record - relaunch it again'
+  else
+    printf '%s' 'was not launched and its backlog item stays queued - dispatch it again'
+  fi
+}
 spawn_refuse_if_away_spend_cap() {
   local cap live
-  [ "$RELAUNCH" -ne 1 ] || return 0
+  spawn_adds_active_worker || return 0
   [ "$KIND" != secondmate ] || return 0
   [ -f "$STATE/.afk-contract" ] || return 0
   FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1 || return 0
@@ -2373,10 +2389,10 @@ spawn_refuse_if_away_spend_cap() {
 # spends as attended: bin/fm-afk-contract.sh mode), a fresh ordinary spawn
 # refuses for BOTH actors once this home already holds that many ordinary task
 # records, counted by that script's own `live-workers`, which is also the count
-# its entry records as the cap. A relaunch replaces a worker that already
-# counts, and a secondmate is a persistent home rather than spend, so both are
-# exempt. Checked before any endpoint, worktree, or record
-# exists, so a refusal costs nothing to unwind; rechecked after the task-set
+# its entry records as the cap. A relaunch that replaces a running worker
+# already counts, and a secondmate is a persistent home rather than spend, so
+# both are exempt; restarting a deliberately stopped task is not. Checked before
+# any endpoint, worktree, or record exists, so a refusal costs nothing to unwind; rechecked after the task-set
 # lock so two fresh spawns cannot both publish from a stale count.
 spawn_refuse_if_away_spend_cap
 spawn_require_relocated_queued_work() {
@@ -4466,11 +4482,12 @@ fi
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before
 # any brief render, endpoint, worktree, record, or backlog move exists, so the
-# deferral leaves the task exactly as queued as it was. A relaunch replaces a
-# worker that already holds a place, and a secondmate is not a worker.
+# deferral leaves the task exactly as queued as it was. A relaunch that replaces
+# a running worker already holds a place, while one that restarts a stopped
+# task takes a new one, and a secondmate is not a worker.
 SPAWN_PROJECT_CAPACITY=
 SPAWN_PROJECT_CAPACITY_ANY=
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
+if spawn_adds_active_worker && [ "$KIND" != secondmate ]; then
   SPAWN_CAPACITY_CONFIG=$(fm_project_capacity_config_dir "$FM_HOME" "$CONFIG") || {
     echo "error: could not resolve the root Firstmate home that declares project capacity for $PROJ_ABS" >&2
     exit 1
@@ -4482,14 +4499,14 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   SPAWN_PROJECT_CAPACITY=$FM_PROJECT_CAPACITY
   SPAWN_PROJECT_CAPACITY_ANY=$FM_PROJECT_CAPACITY_ANY
 fi
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
-  { [ "$BACKEND" != orca ] || [ -n "$SPAWN_PROJECT_CAPACITY_ANY" ]; }; then
+if spawn_adds_active_worker && [ "$KIND" != secondmate ] &&
+  { { [ "$RELAUNCH" -eq 0 ] && [ "$BACKEND" != orca ]; } || [ -n "$SPAWN_PROJECT_CAPACITY_ANY" ]; }; then
   SPAWN_TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$PROJ_ABS") || {
     echo "error: could not resolve the shared Treehouse project lock for $PROJ_ABS" >&2
     exit 1
   }
   if ! fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
-    if [ "$BACKEND" = orca ]; then
+    if [ "$BACKEND" = orca ] || [ "$RELAUNCH" -eq 1 ]; then
       echo "error: another spawn or cleanup holds the shared project lock for $PROJ_ABS; refusing to race its capacity admission" >&2
     else
       echo "error: another Treehouse slot allocation or return is in progress for $PROJ_ABS; refusing to race it" >&2
@@ -4510,17 +4527,17 @@ if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
     exit 1
   fi
   if [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$SPAWN_PROJECT_CAPACITY" ]; then
-    echo "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up" >&2
+    echo "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID $(spawn_deferred_state) once one of them records its ready PR, is stopped, or is cleaned up" >&2
     exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
   fi
 fi
 # Lane capacity admission (opt-in; bin/fm-capacity.sh owns the verdict and
 # --spawn-gate exits 0 unless config/lane-capacity declares admit-spawns). A
-# fresh ship or scout asks it under one machine-wide lane-admission lock in the
-# local root home, held until the task record is published, so two spawns on
+# fresh ship or scout, or one restarted after a deliberate stop, asks it under
+# one machine-wide lane-admission lock in the local root home, held until the task record is published, so two spawns on
 # this machine can never take the same open lane. A deferral leaves the task
 # exactly as queued as it was, like a project-capacity deferral.
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capacity" ] &&
+if spawn_adds_active_worker && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capacity" ] &&
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
     "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate-enabled </dev/null 2>/dev/null; then
   SPAWN_LANE_ROOT=$(fm_firstmate_root_home "$FM_HOME") || {
@@ -4529,7 +4546,7 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
   }
   SPAWN_LANE_ADMISSION_LOCK="$SPAWN_LANE_ROOT/state/.lane-admission.lock"
   if ! fm_lock_acquire_wait_max "$SPAWN_LANE_ADMISSION_LOCK" 120; then
-    echo "deferred: another spawn on this machine held the lane admission lock for 120 s; task $ID was not launched and its backlog item stays queued - dispatch it again" >&2
+    echo "deferred: another spawn on this machine held the lane admission lock for 120 s; task $ID $(spawn_deferred_state)" >&2
     exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
   fi
   SPAWN_LANE_ADMISSION_LOCK_HELD=1
@@ -4539,7 +4556,7 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
   case "$SPAWN_LANE_RC" in
     0) ;;
     75)
-      echo "deferred: task $ID was not launched and its backlog item stays queued - dispatch it again once this machine's lane capacity admits another lane" >&2
+      echo "deferred: task $ID $(spawn_deferred_state) once this machine's lane capacity admits another lane" >&2
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
       ;;
     *)

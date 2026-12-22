@@ -75,6 +75,28 @@ test_no_target_prints_counts_only() {
   pass "absent config/lane-capacity reports counts and no target"
 }
 
+# A deliberately stopped ship (state/<id>.control-parked) is retained, not a
+# lane: it keeps its checkout and record but does not block new dispatch.
+test_parked_records_are_retained_not_lanes() {
+  local home fakebin out rc
+  home=$(make_home retained 3 0)
+  : > "$home/state/ship-0.control-parked"
+  : > "$home/state/ship-1.control-parked"
+  fakebin=$(make_probes "$TMP_ROOT/p-retained" 0.50 60 8 20971520)
+  printf '2\n' > "$home/config/lane-capacity"
+  out=$(run_capacity "$home" "$fakebin"); rc=$?
+  expect_code 0 "$rc" "parked records with a target"
+  assert_contains "$(printf '%s\n' "$out" | head -1)" 'capacity: free_lanes=1 reason=ok lanes=1 target=2 ' "two parked ships must not hold lanes"
+  assert_contains "$(printf '%s\n' "$out" | head -1)" ' retained=2' "the report line must count the parked ships as retained"
+  assert_contains "$out" 'Retained: 2 stopped with work kept (hold no lane).' "the summary must name the retained work"
+  assert_equals '[1,2,["ship-2"]]' "$(capacity_doc "$home" "$fakebin" | jq -c '[.lanes.count, .lanes.retained, .lanes.ids]')" \
+    "the document must separate active lanes from retained records"
+  rm "$home/state/ship-0.control-parked" "$home/state/ship-1.control-parked"
+  out=$(run_capacity "$home" "$fakebin")
+  assert_contains "$(printf '%s\n' "$out" | head -1)" 'free_lanes=0 reason=full lanes=3 target=2 ' "a relaunched ship returns to lanes"
+  pass "deliberately stopped records are retained and hold no lane"
+}
+
 test_no_target_never_prints_constrained_line() {
   local home fakebin out rc
   home=$(make_home no-target-constrained 1 0)
@@ -572,6 +594,7 @@ test_beat_with_missing_fields
 test_cap_only_memory_rule_unchanged
 test_limits_and_admit
 test_fixed_cap_scenarios
+test_parked_records_are_retained_not_lanes
 test_publish_document
 test_captain_and_quota
 test_watcher_publishes_only_when_opted_in

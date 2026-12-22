@@ -394,6 +394,20 @@ test_release_frees_a_place() {
   pass "a recorded PR handoff or a cleanup each frees exactly one place"
 }
 
+# A deliberately stopped task runs no agent, so it gives up its place.
+# tests/fm-control-relaunch.test.sh covers restarting it through admission.
+test_stopped_task_frees_its_place() {
+  local case_dir home out rc=0
+  case_dir=$(make_case stopped task-c)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1"
+  write_live "$home" live-a "$case_dir/project"
+  printf 'parked_at=1 outcome=stopped\n' > "$home/state/live-a.control-parked"
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "a stopped task still held its project's place: $out"
+  pass "a stopped task frees its project place"
+}
+
 # Only workers on the same project identity hold places: a secondmate record, a
 # record for another project, and a scout on another project are ignored, while
 # a scout and a legacy record without kind= on this project count.
@@ -722,6 +736,7 @@ test_spaced_project_name_is_declared
 test_hash_prefixed_project_name_is_declared
 test_symlinked_home_counts_each_worker_once
 test_release_frees_a_place
+test_stopped_task_frees_its_place
 test_restart_does_not_count_its_own_record
 test_occupancy_counts_only_this_projects_workers
 test_capacity_is_shared_by_every_local_home

@@ -44,10 +44,13 @@
 #     are counted, and
 #   - has no recorded PR handoff: the pr= line bin/fm-pr-check.sh records when a
 #     worker's PR is ready, after which the worker waits on review or merge and
-#     no longer uses local resources.
-# A place therefore frees when a PR-based ship records its ready PR, or when any
-# task is cleaned up and its record removed. A local-only ship and a scout have
-# no recorded handoff and hold their place until cleanup. A worker that is
+#     no longer uses local resources, and
+#   - was not deliberately stopped (state/<id>.control-parked), because a stopped
+#     task runs no agent; restarting it is admitted like a fresh spawn.
+# A place therefore frees when a PR-based ship records its ready PR, when any
+# task is stopped with bin/fm-control.sh exit, or when it is cleaned up and its
+# record removed. A local-only ship and a scout have no recorded handoff and
+# hold their place until they are stopped or cleaned up. A worker that is
 # steered back into work after its PR handoff is not counted again.
 # The declaration is matched by the spawning clone's directory name, so clones
 # of one origin share the cap only when they use that same directory name. A
@@ -201,6 +204,7 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
       kind=$(fm_meta_get "$meta" kind)
       [ "$kind" != secondmate ] || continue
       [ -z "$(fm_meta_get "$meta" pr)" ] || continue
+      [ ! -e "${meta%.meta}.control-parked" ] || continue
       project=$(fm_meta_get "$meta" project)
       [ -n "$project" ] || continue
       lock=

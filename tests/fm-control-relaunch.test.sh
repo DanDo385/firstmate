@@ -3585,6 +3585,47 @@ test_away_branch_relaunch_accepts_existing_dispatchable_items() {
   pass "away supervision relaunches existing In-flight and queued items under the saturated fresh-spawn spend cap"
 }
 
+# A stopped task holds no spend and no lane, so restarting it is admitted like a
+# fresh spawn, while replacing a running worker under the same limits is not.
+test_restarting_a_stopped_task_passes_the_active_worker_limits() {
+  local dir out rc limit
+  for limit in spend lane project; do
+    dir=$(new_case "restart-$limit" rl80)
+    add_ship_task "$dir" rl80 claude
+    if command -v tasks-axi >/dev/null 2>&1; then seed_backlog "$dir" rl80 in_flight; fi
+    rc=0
+    out=$(run_control "$dir" rl80 exit) || rc=$?
+    expect_code 0 "$rc" "exit should stop the agent"$'\n'"$out"
+    [ -e "$dir/home/state/rl80.control-parked" ] || fail "exit left no stopped marker"
+    fm_write_meta "$dir/home/state/busy.meta" "window=fmses:fm-busy" "kind=ship" "project=$dir/proj"
+    mkdir -p "$dir/home/config"
+    if [ "$limit" = spend ]; then
+      FM_HOME="$dir/home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null || fail "away entry failed"
+    elif [ "$limit" = lane ]; then
+      printf '1\nadmit-spawns\n' > "$dir/home/config/lane-capacity"
+    else
+      printf 'proj 1\n' > "$dir/home/config/project-capacity"
+    fi
+    rc=0
+    out=$(run_control "$dir" rl80 relaunch --note "resume") || rc=$?
+    [ "$rc" -ne 0 ] || fail "a stopped task restarted past the full $limit limit"$'\n'"$out"
+    [ -e "$dir/home/state/rl80.control-parked" ] || fail "a refused restart ($limit) dropped the stopped marker"
+    [ "$(cat "$dir/fake/command")" = zsh ] || fail "a refused restart ($limit) started an agent"
+
+    rm -f "$dir/home/state/busy.meta"
+    rc=0
+    out=$(run_control "$dir" rl80 relaunch --note "resume") || rc=$?
+    expect_code 0 "$rc" "a stopped task must restart once the $limit limit has room"$'\n'"$out"
+    [ ! -e "$dir/home/state/rl80.control-parked" ] || fail "the restart kept the stopped marker"
+
+    # Now running and alone at the limit: replacing it adds no worker.
+    rc=0
+    out=$(run_control "$dir" rl80 relaunch --note "replace the running agent") || rc=$?
+    expect_code 0 "$rc" "replacing a running worker must stay exempt from the $limit limit"$'\n'"$out"
+  done
+  pass "restarting a stopped task passes the spend, lane and project limits; replacing a running worker stays exempt"
+}
+
 test_exit_and_relaunch_remove_the_dialog_file() {
   local dir out rc
   dir=$(new_case dialog-file-exit rl70)
@@ -3635,6 +3676,7 @@ SH
 }
 
 test_relaunch_off_opencode_removes_tracked_wiring
+test_restarting_a_stopped_task_passes_the_active_worker_limits
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
