@@ -1,0 +1,47 @@
+[0m[1m[38;5;4m  A `done:` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.[0m
+[0m[1m[38;5;4m  Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.[0m
+[0m[1m[38;5;4m  When it is implemented and committed, append `done [at=<epoch>]: ready in branch agent/imac/lv-agy` to the status file and stop.[0m
+[0m[1m[38;5;4m  The configured merge authority approves the ready branch, then firstmate merges it into local `main` through the guarded fast-forward path.[0m
+[0m[1m[38;5;4m  [0m
+[0m[1m[38;5;4m  ## Progress note (2026-12-22T05:05:26Z)[0m
+[0m[1m[38;5;4m  [0m
+[0m[1m[38;5;4m  This task was relaunched. Continue from here; the local copy and every[0m
+[0m[1m[38;5;4m  uncommitted change are exactly as the previous worker left them.[0m
+[0m[1m[38;5;4m  [0m
+[0m[1m[38;5;4m  First, check your instruction inbox: list it with[0m
+[0m[1m[38;5;4m  `find '/Users/someone/Code/.scratch/fm-live-validation/home/state/lv-agy.inbox' -maxdepth 1 -name '*.msg' 2>/dev/null | sort -V`, act on[0m
+[0m[1m[38;5;4m  each message in numeric order, then mv each handled file into[0m
+[0m[1m[38;5;4m  '/Users/someone/Code/.scratch/fm-live-validation/home/state/lv-agy.inbox/handled/'. A steer sent before the relaunch survives there.[0m
+[0m[1m[38;5;4m  [0m
+[0m[1m[38;5;4m  Restarted after a clean stop. Follow step 5.[0m
+[0m[1m[38;5;4m  [0m
+[0m[1m[38;5;4m  ## Progress note (2026-12-22T05:07:13Z)[0m
+[0m[1m[38;5;4m  [0m
+[0m[1m[38;5;4m  This task was relaunched. Continue from here; the local copy and every[0m
+[0m[1m[38;5;4m  uncommitted change are exactly as the previous worker left them.[0m
+[0m[1m[38;5;4m  [0m
+[0m[1m[38;5;4m  First, check your instruction inbox: list it with[0m
+[0m[1m[38;5;4m  `find '/Users/someone/Code/.scratch/fm-live-validation/home/state/lv-agy.inbox' -maxdepth 1 -name '*.msg' 2>/dev/null | sort -V`, act on[0m
+[0m[1m[38;5;4m  each message in numeric order, then mv each handled file into[0m
+[0m[1m[38;5;4m  '/Users/someone/Code/.scratch/fm-live-validation/home/state/lv-agy.inbox/handled/'. A steer sent before the relaunch survives there.[0m
+[0m[1m[38;5;4m  [0m
+[0m[1m[38;5;4m  Restarted after a clean stop. Follow step 5.[0m
+
+[0m[38;5;7m○[0m [0m[38;5;7mThought for 13.5s[0m [0m[38;5;7m(Environment context resolves correctly to the isolated worktree directory. Branch state and prior commits confirm the helper utility and color count artifacts...)[0m
+[0m[38;5;2m●[0m [0m[1m[38;5;3mRan[0m [0m[38;5;7m(pwd -P && git -C /Users/someone/.treehouse/fm-adapter-test-2c5151/2/fm-adapter-test rev-parse --show-toplevel && git -C /Users/someone/.treehouse/fm-adapter-test-2c5151/2/...)[0m
+[0m[38;5;2m●[0m [0m[1m[38;5;3mExplored[0m 2 files [0m[38;5;7m(draft.txt, lv-agy.status)[0m
+[0m[38;5;2m●[0m [0m[1m[38;5;3mEdited[0m 1 file [0m[38;5;7m(recovered.txt)[0m
+[0m[38;5;2m●[0m [0m[1m[38;5;3mRan[0m 2 commands [0m[38;5;7m(git -C · echo "paused [at=179...)[0m [0m[38;5;7m(ctrl+o to expand)[0m
+
+  Verified worktree isolation ([0m[38;5;12m/Users/someone/.treehouse/fm-adapter-test-2c5151/2/fm-adapter-test[0m, branch [0m[38;5;12magent/imac/lv-agy[0m) and checked the steering inbox (no pending messages).
+
+  Completed step 5 after restart:
+
+  • Created [0m[4m[38;5;4mrecovered.txt[0m containing [0m[38;5;12mrecovered[0m and committed it ([0m[38;5;12mae438cc[0m).
+  • Left [0m[4m[38;5;4mdraft.txt[0m uncommitted ([0m[38;5;12mgit status[0m shows only [0m[38;5;12mdraft.txt[0m untracked).
+  • Appended [0m[38;5;12mpaused [0mstatus to [0m[4m[38;5;4m~/Code/.scratch/fm-live-validation/home/state/lv-agy.status[0m and waiting for further instructions.
+
+ [0m[1mHow's the CLI experience so far? Help us improve:[0m
+ [0m[38;5;12m[1] Good  [2] Fine  [3] Bad  [0] Skip[0m
+
+[0m[38;5;8m? for shortcuts                                                                                                                                               [0m[38;5;3mauto[0m[2m · Gemini Neon · medium[0m

@@ -2734,6 +2734,36 @@ _fm_composer_agy_pair_verdict() {  # <screen> <styled> <agy-status-or-empty>
   esac
 }
 
+# fm_composer_agy_feedback_survey: agy sometimes replaces its input box with a
+# feedback survey (captured live, agy 1.6.1 on Herdr 0.9.3, 2026-12-22,
+# tests/fixtures/agy-1.6.1-survey). The composer read stays `unknown` there.
+# Recognized only by its whole structure under an agy identity that is idle or
+# done: the bottom non-blank row is agy's idle status row, opening with
+# `? for shortcuts`; the non-blank row above it is exactly the rating row
+# `[1] Good  [2] Fine  [3] Bad  [0] Skip`; and the row directly above that is
+# the question `How's the CLI experience so far? Help us improve:`. Only blank
+# rows may sit between the rating and status rows or follow the status row.
+# A missing or other identity, a draft, a busy row, a shell prompt, or any
+# other screen is not the survey. bin/fm-control.sh owns what is done with it.
+fm_composer_agy_feedback_survey() {  # <screen> <identity "agent<TAB>status">
+  local identity=${2-}
+  [ "${identity%%$'\t'*}" = agy ] || return 1
+  case "${identity#*$'\t'}" in idle|done) ;; *) return 1 ;; esac
+  printf '%s\n' "${1-}" | fm_composer_strip_ansi | LC_ALL=C awk '
+    { sub(/\r$/, "") }
+    /[^ \t]/ { n++; row[n] = $0; at[n] = NR }
+    END {
+      if (n < 3) exit 1
+      if (row[n] !~ /^[ \t]*\? for shortcuts/) exit 1
+      rating = row[n - 1]
+      gsub(/[ \t]+/, " ", rating); sub(/^ /, "", rating); sub(/ $/, "", rating)
+      if (rating != "[1] Good [2] Fine [3] Bad [0] Skip") exit 1
+      if (at[n - 2] != at[n - 1] - 1) exit 1
+      if (row[n - 2] !~ /^[ \t]*How(\047|’)s the CLI experience so far\? Help us improve:[ \t]*$/) exit 1
+      exit 0
+    }'
+}
+
 # The pi separated-shape verdict: identity + structure conjunction (herdr's
 # rule, now fleet-wide). A missing identity capability keeps the shape
 # unknown; an unfetched identity on an identity-capable backend asks the

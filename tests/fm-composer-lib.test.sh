@@ -1542,6 +1542,59 @@ test_agy_idle_composer_is_proven_by_its_whole_structure() {
   pass "fm_composer_classify_screen: agy's whole idle structure proves an empty composer; drafts, dialogs, busy rows and dead shells refuse"
 }
 
+# agy 1.6.1 sometimes replaces its input box with a feedback survey (captured
+# live on Herdr 0.9.3, home folder renamed). Only its whole structure counts,
+# and only under an agy identity that is idle or done; the composer read
+# itself stays unknown, so the pending-text protection is unchanged.
+AGY_SURVEY_CAPTURE="$ROOT/tests/fixtures/agy-1.6.1-survey/survey.ansi"
+
+test_agy_feedback_survey_is_recognized_only_by_its_whole_structure() {
+  local styled plain status id
+  styled=$(<"$AGY_SURVEY_CAPTURE")
+  plain=$(fm_composer_strip_ansi < "$AGY_SURVEY_CAPTURE" | tr -d '\r')
+  for id in $'agy\tidle' $'agy\tdone'; do
+    fm_composer_agy_feedback_survey "$styled" "$id" \
+      || fail "the captured agy survey under '$id' must be recognized"
+  done
+  fm_composer_agy_feedback_survey "$plain"$'\n\n' $'agy\tidle' \
+    || fail "trailing blank rows after the status row must not hide the survey"
+  assert_screen "agy survey on herdr" unknown "$CAPS_STYLED" "$styled" '' $'agy\tidle'
+
+  for id in $'agy\tworking' $'agy\tblocked' $'agy\tunknown' $'claude\tidle' $'pi\tdone' probe-absent ''; do
+    fm_composer_agy_feedback_survey "$styled" "$id" \
+      && fail "the survey must not be recognized under identity '$id'"
+  done
+
+  status=$(printf '%s\n' "$plain" | tail -1)
+  # Something after the status row, a draft or a shell prompt.
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" '$ ')" $'agy\tidle' \
+    && fail "a row after the status row must not be the survey"
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" | sed '$d'; printf '%s\n' '> half-typed steer' "$status")" $'agy\tidle' \
+    && fail "a draft row above the status row must not be the survey"
+  # The rating row changed, missing, or a choice already typed into it.
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" | sed 's/\[0\] Skip//')" $'agy\tidle' \
+    && fail "a rating row without Skip must not be the survey"
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" | sed 's/\[0\] Skip$/[0] Skip 2/')" $'agy\tidle' \
+    && fail "a rating row carrying more text must not be the survey"
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" | grep -v 'Good  \[2\]')" $'agy\tidle' \
+    && fail "a survey with no rating row must not be recognized"
+  # The question row missing or not directly above the rating row.
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" | grep -v 'Help us improve')" $'agy\tidle' \
+    && fail "a rating row with no question above it must not be the survey"
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" | sed 's/^ How.s the CLI experience so far? Help us improve:$/&\
+ transcript row/')" $'agy\tidle' \
+    && fail "a question separated from the rating row must not be the survey"
+  # No agy status row, or a busy one, under the rating row.
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" | sed '$d')" $'agy\tidle' \
+    && fail "a survey with no status row under it must not be recognized"
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" | sed '$s/^? for shortcuts/esc to cancel/')" $'agy\tidle' \
+    && fail "a survey over a busy status row must not be recognized"
+  # The survey quoted in a transcript above agy's own idle composer.
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain"; agy_screen '> ' '? for shortcuts')" $'agy\tidle' \
+    && fail "a quoted survey above the idle composer must not be the survey"
+  pass "fm_composer_agy_feedback_survey: agy's survey is recognized only by its whole structure under an idle or done agy"
+}
+
 test_lower_dead_shell_invalidates_cursorless_candidate() {
   local stale live out
   stale=$'old transcript\n❯\nprocess exited\n$'
@@ -1850,6 +1903,7 @@ test_strict_blank_row_divergence
 test_bare_wrap_region_classifies
 test_contiguous_transcript_reanchors_on_live_prompt
 test_agy_idle_composer_is_proven_by_its_whole_structure
+test_agy_feedback_survey_is_recognized_only_by_its_whole_structure
 test_lower_dead_shell_invalidates_cursorless_candidate
 test_cursorless_bare_wrap_region_classifies
 test_cursorless_container_rejects_contiguous_lower_activity

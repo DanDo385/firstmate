@@ -158,6 +158,9 @@
 #     only text the composer read proves `pending`, with the adapter's verified
 #     clear key (fm_control_composer_discard_key), names the discarded text on
 #     stderr, and still requires the composer to read `empty` before typing.
+#   - agy's feedback survey, which hides its input box, is the one screen exit
+#     answers on its own: one 0 (Skip), never a rating, then an `empty`
+#     composer read is still required (skip_agy_feedback_survey).
 #
 # Environment knobs (all bounded waits, seconds):
 #   FM_CONTROL_POLL              poll interval for postcondition waits (0.5)
@@ -869,6 +872,37 @@ discard_pending_composer() {
   die "task $ID's composer still reads '$state' after $i presses of $key; refusing to type the exit command onto what remains"
 }
 
+# skip_agy_feedback_survey: agy 1.6.1 sometimes replaces its input box with a
+# feedback survey, where the composer reads `unknown` and exit would refuse
+# (observed live on Herdr 0.9.3, 2026-12-22). For that exact screen
+# (fm_composer_agy_feedback_survey: its whole structure under an agy identity
+# that is idle or done) one 0 picks its Skip, which restores the empty input
+# box; no rating is ever typed. Only Herdr names agy's identity, so other
+# backends keep the refusal. Returns 1 with nothing typed for any other
+# screen; after the one press the composer must read `empty` within
+# SETTLE_WAIT, or exit refuses without pressing again.
+skip_agy_feedback_survey() {
+  local cap identity state elapsed=0
+  [ "$HARNESS" = agy ] && [ "$BACKEND" = herdr ] || return 1
+  fm_backend_source herdr || return 1
+  cap=$(fm_backend_herdr_visible_capture "$T" 2>/dev/null) || return 1
+  identity=$(fm_backend_herdr_composer_identity "$T" 2>/dev/null) || return 1
+  fm_composer_agy_feedback_survey "$cap" "$identity" || return 1
+  echo "fm-control: skipping agy's feedback survey on $ID with 0 (Skip); no rating is entered" >&2
+  fm_backend_herdr_send_literal "$T" 0 \
+    || die "the survey's Skip key could not be sent to task $ID on $BACKEND"
+  while :; do
+    : > "$FM_COMPOSER_DIALOG_SINK" || die "task $ID's dialog check could not be recorded"
+    state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+    [ ! -s "$FM_COMPOSER_DIALOG_SINK" ] || refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
+    [ "$state" != empty ] || return 0
+    awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
+    sleep "$POLL"
+    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+  done
+  die "task $ID's composer state is '$state' after one Skip of agy's feedback survey, not proven empty; refusing to press again or type the exit command. Check the worker's window, then retry '$VERB'"
+}
+
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
@@ -951,6 +985,9 @@ do_exit() {
   if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
     dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
     refuse_blocking_prompt "$dialog"
+  fi
+  if [ "$composer_state" = unknown ] && skip_agy_feedback_survey; then
+    composer_state=empty
   fi
   case "$composer_state" in
     empty) ;;

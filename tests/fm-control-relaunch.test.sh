@@ -3040,6 +3040,14 @@ case "${1:-} ${2:-}" in
     # back before deciding what was delivered - exactly as the tmux fake above
     # and tests/fixtures.sh do.
     payload=${4:-}
+    # agy's feedback survey: a typed 0 (Skip) swaps in the screen the case
+    # says follows it, and an agy /quit ends the agent's registration.
+    if [ "$payload" = 0 ] && [ -f "$D/herdr-screen-after-skip" ]; then
+      mv "$D/herdr-screen-after-skip" "$D/herdr-screen"
+    fi
+    if [ "$payload" = /quit ] && [ -f "$D/herdr-quit-stops" ]; then
+      rm -f "$D/herdr-agent-registration"
+    fi
     case "$payload" in
       ". '"*"'") staged=${payload#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || payload=$(cat "$staged") ;;
     esac
@@ -3176,6 +3184,109 @@ test_herdr_relaunch_refuses_codex_hook_dialogs_without_input() {
     [ ! -e "$dir/fake/launched-command" ] || fail 'the replacement agent must not launch'
   done
   pass 'fm-control relaunch and shared submit: the Codex picker and hook browser both stop before any input'
+}
+
+# agy 1.6.1 sometimes replaces its input box with a feedback survey (the live
+# capture in tests/fixtures/agy-1.6.1-survey). exit and relaunch skip it with
+# one 0 only for that exact screen under an idle or done agy, then need a
+# proven empty composer before typing anything; every other screen refuses
+# with nothing typed, and no rating is ever entered.
+agy_herdr_survey_case() {  # <name> <id> <agent-status>
+  herdr_case_or_skip "$1" "$2" || return 1
+  awk '{sub(/^harness=claude$/, "harness=agy"); print}' "$HERDR_CASE_DIR/home/state/$2.meta" > "$HERDR_CASE_DIR/agy-meta"
+  mv "$HERDR_CASE_DIR/agy-meta" "$HERDR_CASE_DIR/home/state/$2.meta"
+  rm "$HERDR_CASE_DIR/fake/herdr-stopped"
+  printf '{"result":{"agent":{"agent":"agy","agent_status":"%s"}}}\n' "$3" > "$HERDR_CASE_DIR/fake/herdr-agent-registration"
+  cp "$ROOT/tests/fixtures/agy-1.6.1-survey/survey.ansi" "$HERDR_CASE_DIR/fake/herdr-screen"
+  : > "$HERDR_CASE_DIR/fake/herdr-quit-stops"
+}
+
+agy_herdr_idle_screen() {  # <composer-row>
+  local rule
+  rule=$(printf '─%.0s' $(seq 78))
+  printf '%s\n' 'reply landed' '' "$rule" "$1" "$rule" '? for shortcuts                                    Gemini Neon · medium'
+}
+
+# assert_no_survey_input <case-dir> <why>: nothing at all was typed.
+assert_no_survey_input() {
+  assert_no_regex '^pane send-(text|keys) ' "$1/fake/herdr-log" "$2: no input may reach the pane"
+}
+
+test_herdr_agy_exit_skips_only_its_feedback_survey() {
+  local dir id out rc status sent
+  for status in idle done; do
+    id=rl-agy-survey-$status
+    agy_herdr_survey_case "agy-survey-$status" "$id" "$status" || {
+      echo "skip - herdr agy exit needs jq (the herdr adapter parses JSON with it)"
+      return 0
+    }
+    dir=$HERDR_CASE_DIR
+    agy_herdr_idle_screen '> ' > "$dir/fake/herdr-screen-after-skip"
+    out=$(FM_CONTROL_SETTLE_WAIT=0.2 run_control "$dir" "$id" exit); rc=$?
+    expect_code 0 "$rc" "an $status agy behind its survey should stop: $out"
+    assert_contains "$out" "stopped $id" "the agent should be reported stopped"
+    assert_contains "$out" "feedback survey" "the skip must be on record"
+    sent=$(grep -E '^pane send-(text|keys) ' "$dir/fake/herdr-log" | awk '{print $1, $2, $4}')
+    [ "$(printf '%s\n' "$sent" | head -1)" = 'pane send-text 0' ] \
+      || fail "the first input must be one 0 for Skip, got: $sent"
+    [ "$(printf '%s\n' "$sent" | grep -c '^pane send-text 0$')" = 1 ] || fail "0 must be pressed exactly once: $sent"
+    assert_no_regex '^pane send-text %7 [123]( |$)' "$dir/fake/herdr-log" "a rating was entered"
+    grep -Eq '^pane send-text %7 /quit( |$)' "$dir/fake/herdr-log" || fail "agy's exit command must follow the skip"
+  done
+
+  # A draft under the survey: one 0, then a refusal with nothing more typed.
+  id=rl-agy-survey-draft
+  agy_herdr_survey_case agy-survey-draft "$id" idle || return 0
+  dir=$HERDR_CASE_DIR
+  agy_herdr_idle_screen '> half-typed steer' > "$dir/fake/herdr-screen-after-skip"
+  out=$(FM_CONTROL_SETTLE_WAIT=0.2 run_control "$dir" "$id" exit); rc=$?
+  expect_code 1 "$rc" "a draft revealed under the survey must refuse: $out"
+  assert_contains "$out" "not proven empty" "the refusal should say the composer is not proven empty"
+  [ "$(grep -cE '^pane send-(text|keys) ' "$dir/fake/herdr-log")" = 1 ] \
+    || fail "only the one 0 may be typed before the refusal: $(grep -E '^pane send' "$dir/fake/herdr-log")"
+  [ -f "$dir/fake/herdr-agent-registration" ] || fail "a refused exit must leave the agent running"
+
+  # The survey still on screen after the one 0: refuse, never press again.
+  id=rl-agy-survey-stuck
+  agy_herdr_survey_case agy-survey-stuck "$id" idle || return 0
+  dir=$HERDR_CASE_DIR
+  out=$(FM_CONTROL_SETTLE_WAIT=0.2 run_control "$dir" "$id" exit); rc=$?
+  expect_code 1 "$rc" "a survey that stays after one 0 must refuse: $out"
+  [ "$(grep -cE '^pane send-(text|keys) ' "$dir/fake/herdr-log")" = 1 ] \
+    || fail "0 must be pressed once only: $(grep -E '^pane send' "$dir/fake/herdr-log")"
+
+  # A working or blocked agy, or the survey with a row after it: untouched.
+  for status in working blocked; do
+    id=rl-agy-survey-$status
+    agy_herdr_survey_case "agy-survey-$status" "$id" "$status" || return 0
+    dir=$HERDR_CASE_DIR
+    agy_herdr_idle_screen '> ' > "$dir/fake/herdr-screen-after-skip"
+    out=$(FM_CONTROL_SETTLE_WAIT=0.2 run_control "$dir" "$id" exit); rc=$?
+    [ "$rc" != 0 ] || fail "a $status agy behind the survey must not report a stop: $out"
+    assert_no_regex '^pane send-text %7 0( |$)' "$dir/fake/herdr-log" "a $status agy must not get the Skip key"
+    assert_no_regex '^pane send-text %7 /quit( |$)' "$dir/fake/herdr-log" "a $status agy must not get the exit command"
+  done
+  id=rl-agy-survey-shell
+  agy_herdr_survey_case agy-survey-shell "$id" idle || return 0
+  dir=$HERDR_CASE_DIR
+  printf '\n%s\n' '$ ' >> "$dir/fake/herdr-screen"
+  agy_herdr_idle_screen '> ' > "$dir/fake/herdr-screen-after-skip"
+  out=$(FM_CONTROL_SETTLE_WAIT=0.2 run_control "$dir" "$id" exit); rc=$?
+  expect_code 1 "$rc" "a survey with a shell prompt after it must refuse: $out"
+  assert_contains "$out" "not proven empty" "the refusal should be the ordinary unproven-composer refusal"
+  assert_no_survey_input "$dir" "a survey with a row after it"
+
+  # agy's trust question is never answered.
+  id=rl-agy-trust
+  agy_herdr_survey_case agy-trust "$id" idle || return 0
+  dir=$HERDR_CASE_DIR
+  printf '%s\n' 'Do you trust the contents of this project?' '' \
+    'Antigravity CLI requires permission to read, edit, and execute files here.' '' \
+    '> Yes, I trust this folder' '  No, exit' > "$dir/fake/herdr-screen"
+  out=$(FM_CONTROL_SETTLE_WAIT=0.2 run_control "$dir" "$id" exit); rc=$?
+  expect_code 1 "$rc" "agy's trust question must refuse: $out"
+  assert_no_survey_input "$dir" "agy's trust question"
+  pass "fm-control exit: agy's feedback survey alone is skipped with one 0, then only a proven empty composer gets the exit command"
 }
 
 test_herdr_relaunch_resumes_only_the_registered_pi_session() {
@@ -3824,6 +3935,7 @@ test_tmux_refuses_a_session_that_cannot_be_found
 test_tmux_refuses_when_the_server_is_gone
 test_reclaim_refuses_an_unreadable_endpoint
 test_herdr_relaunch_refuses_codex_hook_dialogs_without_input
+test_herdr_agy_exit_skips_only_its_feedback_survey
 test_herdr_relaunch_resumes_only_the_registered_pi_session
 test_herdr_reclaim_adopts_a_pane_that_outlived_its_server
 test_herdr_exit_reports_already_stopped_when_the_pane_outlived_its_server
