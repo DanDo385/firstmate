@@ -693,12 +693,13 @@ script_allows_concurrency() {
   return 1
 }
 
+# This helper and portable_serial_weight_for run once per script inside loops
+# that themselves read a process substitution. Bash 3.2 leaks the descriptor of
+# a process substitution read inside such a loop, one per call, and after a few
+# hundred leaks later substitutions come back truncated, so the coverage guard's
+# repeated serial packing disagreed with itself. A plain pipeline leaks nothing.
 is_proven_isolated_script() {
-  local want=$1 line
-  while IFS= read -r line; do
-    [ "$line" = "$want" ] && return 0
-  done < <(list_proven_isolated)
-  return 1
+  list_proven_isolated | grep -qxF -- "$1"
 }
 
 # The portable serial remainder: every tests/*.test.sh that is neither
@@ -763,14 +764,9 @@ portable_parallel_weight_for() {
 }
 
 portable_serial_weight_for() {
-  local want=$1 path ms
-  while read -r path ms; do
-    if [ "$path" = "$want" ]; then
-      printf '%s\n' "$ms"
-      return 0
-    fi
-  done < <(portable_serial_weight_hints)
-  printf '%s\n' "$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS"
+  local ms
+  ms=$(portable_serial_weight_hints | awk -v want="$1" '$1 == want { print $2; exit }')
+  printf '%s\n' "${ms:-$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS}"
 }
 
 # Longest-processing-time assignment of the serial remainder to
