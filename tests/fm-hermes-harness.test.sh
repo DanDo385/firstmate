@@ -158,6 +158,7 @@ run_hook() {
 }
 run_hook pre_llm_call main
 [ "$(fm_busy_classify tmux test:w hermes worker "$state")" = 'busy hermes-hook' ] || fail 'native busy not trusted'
+assert_absent "$state/worker.turn-ended" 'busy hook passed a turn-end flag or an empty argument'
 run_hook on_session_end child
 [ "$(fm_busy_classify tmux test:w hermes worker "$state")" = 'busy hermes-hook' ] || fail 'child end cleared main'
 run_hook on_session_end main
