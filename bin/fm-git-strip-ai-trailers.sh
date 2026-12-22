@@ -8,7 +8,9 @@
 #       Rewrites that file in place, then exits 0 so the commit proceeds.
 #   fm-git-strip-ai-trailers.sh install [--no-strip] [--push-guard <guard-file>] <hooks-dir> <worktree>
 #       Recreate <hooks-dir> as a core.hooksPath for this launch: a commit-msg
-#       hook that runs this strip, plus one wrapper per client-side hook name
+#       hook that runs a read-only copy of this strip installed in
+#       <hooks-dir>, so a sandboxed worker that cannot read the code root still
+#       commits through it, plus one wrapper per client-side hook name
 #       git documents except reference-transaction and post-index-change,
 #       which are deliberately excluded (see FM_GIT_CLIENT_HOOKS below).
 #       Each wrapper removes this directory's own core.hooksPath entry from
@@ -149,7 +151,10 @@ strip_msgfile() {
     echo "error: commit message file not found: $src" >&2
     return 1
   }
-  tmp=$(mktemp "${TMPDIR:-/tmp}/fm-git-strip-ai-trailers.XXXXXX") || return 1
+  # Beside the message, never in TMPDIR: a sandboxed worker may have no
+  # writable temporary directory, but it can always write the git directory
+  # git is committing into.
+  tmp=$(mktemp "$src.XXXXXX") || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     if fm_is_ai_attribution_line "$line"; then
       continue
@@ -302,8 +307,16 @@ install_hooks() {
   chmod 700 "$hooks_dir" 2>/dev/null || true
   hooks_dir=$(CDPATH='' cd -- "$hooks_dir" && pwd -P) || return 1
 
+  # The strip runs from a read-only copy inside <hooks-dir>, never from the
+  # code root: a sandboxed worker (agy's sandboxed auto mode) is granted its
+  # task state, where <hooks-dir> lives, but not the Firstmate code root, so a
+  # hook that execs the code root's copy fails before the commit is written.
   strip_line=
-  [ "$strip" = 0 ] || strip_line="$(quote_for_hook "$SELF") \"\$1\" || exit \$?"
+  if [ "$strip" != 0 ]; then
+    { cp "$SELF" "$hooks_dir/fm-git-strip-ai-trailers.sh" \
+      && chmod 500 "$hooks_dir/fm-git-strip-ai-trailers.sh"; } || return 1
+    strip_line="$(quote_for_hook "$hooks_dir/fm-git-strip-ai-trailers.sh") \"\$1\" || exit \$?"
+  fi
   write_executable "$hooks_dir/commit-msg" <<EOF
 #!/usr/bin/env bash
 set -u

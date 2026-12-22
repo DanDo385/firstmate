@@ -519,6 +519,39 @@ test_push_guard_install_runs_the_guard_before_chaining() {
   pass "install --push-guard writes a read-only pre-push that runs the guard before chaining"
 }
 
+# A sandboxed worker (agy in sandboxed auto mode) can read its task state,
+# where the hooks directory lives, but not the Firstmate code root, and may
+# have no writable temporary directory. The installed commit-msg hook must
+# still strip and commit with the code root unreadable and TMPDIR unwritable,
+# and must never need write access to the code root.
+test_commit_msg_hook_runs_without_the_code_root() {
+  local repo hooks code_root no_tmp body out rc
+  repo="$TMP_ROOT/sandboxed"
+  make_repo "$repo"
+  code_root="$TMP_ROOT/sandboxed-code-root"
+  mkdir -p "$code_root/bin"
+  cp "$STRIP" "$code_root/bin/fm-git-strip-ai-trailers.sh"
+  hooks="$TMP_ROOT/hooks-sandboxed"
+  "$code_root/bin/fm-git-strip-ai-trailers.sh" install "$hooks" "$repo" \
+    || fail "install from the code root should succeed"
+  no_tmp="$TMP_ROOT/sandboxed-no-tmp"
+  mkdir -p "$no_tmp"
+  chmod 000 "$code_root/bin" "$no_tmp"
+  printf 'note\n' >>"$repo/README.md"
+  git -C "$repo" add README.md
+  out=$(TMPDIR="$no_tmp" with_hooks_env "$hooks" git -C "$repo" commit -q \
+    --trailer 'Co-authored-by: Cursor <cursoragent@cursor.com>' -m 'fix: commit from a sandbox' 2>&1)
+  rc=$?
+  chmod 700 "$code_root/bin" "$no_tmp"
+  [ "$rc" -eq 0 ] || fail "the commit failed with the code root unreadable: $out"
+  body=$(git -C "$repo" log -1 --format=%B)
+  assert_contains "$body" "fix: commit from a sandbox" "the sandboxed commit did not land"
+  assert_not_contains "$body" "cursoragent@cursor.com" "the trailer survived a sandboxed commit"
+  [ -z "$(find "$repo/.git" -maxdepth 1 -name 'COMMIT_EDITMSG?*' 2>/dev/null)" ] \
+    || fail "the strip left a temporary file beside the message"
+  pass "the installed commit-msg hook strips and commits with the code root unreadable and no writable TMPDIR"
+}
+
 test_cursor_trailer_does_not_reach_the_commit_object
 test_commandcode_trailer_is_stripped
 test_human_coauthor_is_kept
@@ -541,5 +574,6 @@ test_cortex_attribution_does_not_reach_the_commit_object
 test_strip_msgfile_alone_does_not_rewrite_author_fields
 test_no_strip_keeps_the_message_and_still_chains
 test_push_guard_install_runs_the_guard_before_chaining
+test_commit_msg_hook_runs_without_the_code_root
 
 echo "# all fm-git-strip-ai-trailers tests passed"
