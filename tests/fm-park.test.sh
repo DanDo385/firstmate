@@ -30,11 +30,11 @@ make_world() {
   local name=$1 url=$2 world fakebin wt head
   world="$TMP_ROOT/$name"
   fakebin="$world/fakebin"
-  mkdir -p "$world/state" "$world/config" "$fakebin" "$world/root/.treehouse/repo-1/3"
+  mkdir -p "$world/state" "$world/config" "$fakebin" "$world/root/${POOL_PARENT:-.treehouse}/repo-1/3"
   git init -q -b main "$world/project"
   git -C "$world/project" commit -q --allow-empty -m base
-  printf '{}\n' > "$world/root/.treehouse/repo-1/treehouse-state.json"
-  wt="$world/root/.treehouse/repo-1/3/repo"
+  printf '{}\n' > "$world/root/${POOL_PARENT:-.treehouse}/repo-1/treehouse-state.json"
+  wt="$world/root/${POOL_PARENT:-.treehouse}/repo-1/3/repo"
   git -C "$world/project" worktree add -q -b fm/lane "$wt" main
   printf 'work\n' > "$wt/work.txt"
   git -C "$wt" add work.txt
@@ -786,6 +786,18 @@ test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait() {
   pass "park still stops a done PR lane and an untagged paused review wait"
 }
 
+test_park_leases_a_slot_from_a_pool_outside_a_treehouse_root() {
+  local w out rc=0
+  POOL_PARENT=pools w=$(make_world park-no-root "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "no-root park: exit $rc: $out"
+  grep -qx "lease 3 --lease-holder lane" "$w/treehouse.log" || fail "no-root park: lease was not taken without --root: $(cat "$w/treehouse.log" 2>/dev/null)"
+  grep -qx "status --json" "$w/treehouse.log" || fail "no-root park: status was not read without --root or an empty argument: $(cat "$w/treehouse.log" 2>/dev/null)"
+  grep -qx "slot_leased=yes" "$w/state/lane.review-park" || fail "no-root park: record does not note the lease"
+  pass "a pool that is not under a .treehouse directory is leased with no --root and no empty argument"
+}
+
 test_repark_reuses_its_own_lease_and_refuses_a_foreign_one() {
   local w wt out rc=0
   w=$(make_world repark-lease "$GH_URL")
@@ -1348,6 +1360,7 @@ fm_test_run \
   test_park_refuses_a_job_wait_behind_supervisor_lines \
   test_job_wait_tag_positions \
   test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait \
+  test_park_leases_a_slot_from_a_pool_outside_a_treehouse_root \
   test_repark_reuses_its_own_lease_and_refuses_a_foreign_one \
   test_each_relaunch_trigger_relaunches_a_fresh_worker \
   test_edited_comment_beyond_first_hundred_triggers_relaunch \
