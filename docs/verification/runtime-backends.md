@@ -788,6 +788,42 @@ The token-free live guard refreshes the evidence and fails naming the OpenCode v
 bin/fm-test-run.sh tests/fm-opencode-worker-permission-live.test.sh
 ```
 
+## OpenCode 2 idle composer above its status rail
+
+Verified on 2026-12-22 with OpenCode 2.0.25 on macOS, the interactive `opencode --standalone` TUI in a private tmux server at 120x40, in a clean environment with a private HOME and XDG directories, against the scripted local stand-in model, so no model is called.
+After one finished turn the composer is three blank left-bar rows, the `Build · <model>` footer row, the half-block floor rule `╹▀▀▀`, and then one status rail row, `<cwd>:<branch>  2 (0%)  ctrl+p commands`, followed only by blank rows; there is no placeholder text.
+Mid-turn the rail's cwd cell becomes a spinner and `esc interrupt`, which the OpenCode delivery busy signal reads.
+Typed text appears on a composer row above the footer.
+The same shape was on the idle screen of a real OpenCode 2.0.25 worker (`opencode-go/deepseek-v4.1-flash`) on Herdr that `fm-control.sh exit` refused three times.
+
+Before `_fm_composer_leftbar_status_rail` (`bin/fm-composer-lib.sh`), every cursorless read took the rail for a live shape below the composer and answered `unknown`, the verdict `fm-control.sh` refuses for exit and relaunch; only tmux's cursor-anchored read reached `empty`.
+The earlier cursorless `unknown` readings in this file's 1.19.0 and Rex 1.19.3 records predate that rule.
+After it, the classifier reads these screens as follows (Herdr is `styled=1`, no cursor; cmux and Orca are unstyled):
+
+| Screen | Herdr | cmux, Orca | tmux with cursor |
+| --- | --- | --- | --- |
+| idle after a turn | `empty` | `empty` | `empty` |
+| typed text | `pending` | `unknown` | `pending` |
+| mid-turn | `empty`, busy signal present | `empty` | `empty` |
+| unrelated row, or a shell prompt, under the floor | `unknown` | `unknown` | not applicable |
+| 200 columns with no provider connected (`/connect` card over the composer rows) | `pending` | `unknown` | not checked |
+
+The steering doorbell was never blocked by this: it rings on `unknown` and skips only `pending` (`fm_task_inbox_ring` in `bin/fm-task-inbox-lib.sh`).
+Relaunch was blocked, because it stops the old agent through the same exit step.
+The portable regression is `test_matrix_opencode2_status_rail_cursorless` in `tests/fm-composer-lib.test.sh`, on the captures in `tests/fixtures/opencode-2.0.25-idle/`.
+The token-free live guard drives the installed OpenCode to that idle screen, reads it through `fm_backend_herdr_composer_state` with only the viewport capture pointed at the private tmux pane, and fails naming the OpenCode version:
+
+```sh
+bin/fm-test-run.sh tests/fm-opencode-idle-composer-live.test.sh
+```
+
+```text
+ok - opencode 2.0.25: the idle composer after a turn reads empty through the Herdr adapter, the unstyled cursorless read and the tmux cursor read
+ok - opencode 2.0.25: typed text reads pending through the Herdr adapter and unknown unstyled
+ok - opencode 2.0.25: the exit keys from the proven-empty composer stop the agent
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=7712
+```
+
 ## omp worker permission mode
 
 `config/omp-permission-mode` `worker` launches omp with the settings, flags and guard extension `bin/fm-harness-permission-lib.sh` and `.omp/fm-worker-guard.ts` own.

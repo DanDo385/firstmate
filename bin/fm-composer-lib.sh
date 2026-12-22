@@ -79,7 +79,9 @@
 #                the idle placeholders) - none of which is ever typed input.
 #   left-bar   - opencode: rows prefixed by a heavy left bar `┃` with no
 #                closing border, holding the idle hint, blank rows, and a
-#                mode/model footer line.
+#                mode/model footer line, sealed by a half-block floor rule
+#                that OpenCode 2 follows with its status rail (OPENCODE'S
+#                STATUS RAIL below).
 #   separated  - pi: content rows between two solid horizontal `─` rules, no
 #                glyph and no side border. Provable only with a live agent
 #                identity reporting an idle/done pi (herdr `agent
@@ -1894,6 +1896,59 @@ _fm_composer_leftbar_floor_row() {  # <trimmed-row>
   [ -z "${blocks//▀/}" ]
 }
 
+# OPENCODE'S STATUS RAIL: OpenCode 2 draws one status row directly below its
+# composer's half-block floor rule, verified live on 2.0.25 (2026-12-22,
+# docs/verification/runtime-backends.md). Idle after a turn it is
+# `<cwd>:<branch>  <tokens> (<pct>%)  ctrl+p commands`; mid-turn the cwd cell
+# becomes a spinner and `esc interrupt`. Only blank rows follow it. Without
+# this rule a cursorless read (Herdr, cmux, Orca, Zellij, Tern) saw that row as
+# a live shape below the composer, called the composer stale, and answered
+# `unknown` on every idle OpenCode 2 pane, so fm-control refused exit and
+# relaunch. The rail is recognised only in that one position, after a left-bar
+# run that its own mode/model footer row closes and the floor rule seals
+# (_fm_composer_leftbar_status_rail). Each of three cells carries the row on
+# its own, so no single vendor string is load-bearing: a cwd cell opening the
+# row (`~/x` or `/x`, the cwd recogniser's path start), a context-usage cell
+# (`2 (0%)`, `16.3K (2%)`), or the `ctrl+p commands` hint. A row that opens or
+# ends with a prompt glyph is a shell or agent prompt and never the rail.
+_fm_composer_row_is_leftbar_rail() {  # <trimmed-row>
+  local row=$1 first glyph tilde_slash
+  fm_composer_leading_prompt_glyph_var glyph "$row" && return 1
+  while IFS= read -r glyph; do
+    [ -n "$glyph" ] || continue
+    case "$row" in *"$glyph") return 1 ;; esac
+  done <<EOF
+$FM_COMPOSER_AGENT_PROMPT_GLYPHS
+$FM_COMPOSER_SHELL_PROMPT_GLYPHS
+EOF
+  first=${row%%[[:space:]]*}
+  tilde_slash="$(printf '~')/"
+  case "$first" in
+    "$tilde_slash"?*|/*[!/]*) return 0 ;;
+  esac
+  [[ $row =~ (^|[[:space:]])[0-9]+([.][0-9]+)?[KM]?\ \([0-9]+%\)([[:space:]]|$) ]] && return 0
+  case "$row" in *'ctrl+p commands'*) return 0 ;; esac
+  return 1
+}
+
+# _fm_composer_leftbar_status_rail: 0 when <rail-row> of <plain-screen> is
+# OpenCode's status rail under a sealed left-bar composer: <footer-row>, the
+# run's last row, is the mode/model footer; the floor rule sits between them
+# (the caller found it); <rail-row> passes _fm_composer_row_is_leftbar_rail;
+# and every row below it is blank. Anything else stays the lower live shape
+# that makes the composer stale, so the read defers.
+_fm_composer_leftbar_status_rail() {  # <plain-screen> <footer-row> <rail-row>
+  local plain=$1 footer=$2 rail=$3 trimmed
+  trimmed=$(_fm_composer_leftbar_plain_content "$(_fm_composer_screen_row "$footer" "$plain")")
+  fm_composer_idle_matches "$trimmed" \
+    "${FM_COMPOSER_LEFTBAR_FOOTER_RE:-$FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT}" sensitive || return 1
+  trimmed=$(_fm_composer_screen_row "$rail" "$plain")
+  fm_composer_normalize_trim_var trimmed
+  [ -n "$trimmed" ] && _fm_composer_row_is_leftbar_rail "$trimmed" || return 1
+  printf '%s\n' "$plain" | LC_ALL=C awk -v after="$((rail + 1))" \
+    'NR > after && /[^ \t\r]/ { tail = 1 } END { exit tail }'
+}
+
 # _fm_composer_row_is_composer_furniture: 0 when <trimmed-row> is DEMONSTRABLY
 # a harness's own furniture drawn below its composer, given <proof-glyph> - the
 # agent glyph that proved the envelope above it. Exactly four things qualify,
@@ -2179,7 +2234,10 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
     raw=$(_fm_composer_screen_row "$next" "$plain")
     trimmed=$raw
     fm_composer_normalize_trim_var trimmed
-    if [ -n "$trimmed" ] && ! fm_composer_row_has_edge "$trimmed"; then
+    if [ -n "$trimmed" ] && ! fm_composer_row_has_edge "$trimmed" \
+       && ! { [ "$FM_COMPOSER_SELECTED_KIND" = leftbar ] \
+              && [ "$boundary" -gt "$FM_COMPOSER_SELECTED_LAST" ] \
+              && _fm_composer_leftbar_status_rail "$plain" "$FM_COMPOSER_SELECTED_LAST" "$next"; }; then
       FM_COMPOSER_SELECTED_KIND=
       return 1
     fi

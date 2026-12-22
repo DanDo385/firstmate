@@ -1207,6 +1207,73 @@ test_matrix_opencode_leftbar_abs_cwd_furniture() {
   pass "matrix: opencode's absolute cwd rail on a wide pane reads empty busy and idle; typed text stays pending"
 }
 
+# _oc_row <screen> <1-based-row> <replacement>: the screen with one row replaced.
+_oc_row() {
+  printf '%s\n' "$1" | awk -v n="$2" -v r="$3" 'NR == n { print r; next } { print }'
+}
+
+test_matrix_opencode2_status_rail_cursorless() {
+  # Real OpenCode 2.0.25 at 120x40, captured live through tmux on 2026-12-22
+  # against a local stand-in model (fixtures/opencode-2.0.25-idle/, path
+  # sanitized at equal width). Idle after one finished turn, the composer is
+  # three blank left-bar rows (34-36), the mode/model footer (37), the floor
+  # rule (38), then the status rail (39), the last row once the capture's
+  # trailing blank row is trimmed. A cursorless read (Herdr, Zellij,
+  # cmux, Orca) used to see the rail as a live shape below the composer and
+  # answer `unknown`, so fm-control.sh refused exit and relaunch.
+  local dir idle pending busy rail cwd_only ctx_only hint_only
+  dir="$ROOT/tests/fixtures/opencode-2.0.25-idle"
+  idle=$(<"$dir/opencode-2.0.25-idle.ansi")
+  pending=$(<"$dir/opencode-2.0.25-pending.ansi")
+  busy=$(<"$dir/opencode-2.0.25-busy.ansi")
+  assert_screen "opencode 2.0.25 idle on tmux" empty "$CAPS_TMUX" "$idle" 34
+  assert_screen "opencode 2.0.25 idle on herdr" empty "$CAPS_STYLED" "$idle"
+  assert_screen "opencode 2.0.25 idle on zellij" empty "$CAPS_STYLED_NOID" "$idle"
+  assert_screen "opencode 2.0.25 idle on cmux/orca" empty "$CAPS_PLAIN" "$idle"
+
+  # Typed text keeps the composer pending, and unreadable without styling.
+  assert_screen "opencode 2.0.25 typed on herdr" pending "$CAPS_STYLED" "$pending"
+  assert_screen "opencode 2.0.25 typed on zellij" pending "$CAPS_STYLED_NOID" "$pending"
+  assert_screen "opencode 2.0.25 typed on cmux/orca" unknown "$CAPS_PLAIN" "$pending"
+
+  # Mid-turn the rail carries the spinner and `esc interrupt`: the delivery
+  # busy signal still reads it, the idle screen does not, and the composer is
+  # still the empty one an Enter queues into.
+  printf '%s' "$busy" | fm_composer_strip_ansi | fm_busy_lines_match opencode \
+    || fail "the mid-turn opencode 2.0.25 screen must read busy"
+  ! printf '%s' "$idle" | fm_composer_strip_ansi | fm_busy_lines_match opencode \
+    || fail "the idle opencode 2.0.25 screen must not read busy"
+  assert_screen "opencode 2.0.25 mid-turn on herdr" empty "$CAPS_STYLED" "$busy"
+
+  # Divergence: the rail row is what decides. Unrelated text there, or a row
+  # below it, is a live shape and the read defers.
+  rail=$(printf '%s\n' "$idle" | sed -n 39p | fm_composer_strip_ansi)
+  case "$rail" in *'ctrl+p commands'*) ;; *) fail "fixture row 39 must be the status rail, got '$rail'" ;; esac
+  assert_screen "unrelated row under the floor" unknown "$CAPS_STYLED" "$(_oc_row "$idle" 39 '  status unavailable')"
+  assert_screen "a row below the rail" unknown "$CAPS_STYLED" "$idle"$'\n\n  later output'
+  # Each of the rail's three cells carries it alone.
+  cwd_only='  /tmp/fm-opencode-check/wt:main'
+  ctx_only='  ⬝⬝⬝⬝ esc interrupt                       16.3K (2%)'
+  hint_only='  ⬝⬝⬝⬝ esc interrupt                       ctrl+p commands'
+  assert_screen "rail with only the cwd cell" empty "$CAPS_STYLED" "$(_oc_row "$idle" 39 "$cwd_only")"
+  assert_screen "rail with only the context cell" empty "$CAPS_STYLED" "$(_oc_row "$idle" 39 "$ctx_only")"
+  assert_screen "rail with only the commands hint" empty "$CAPS_STYLED" "$(_oc_row "$idle" 39 "$hint_only")"
+  # The rail counts only under a composer its footer row closes.
+  assert_screen "rail under a composer with no footer" unknown "$CAPS_STYLED" "$(_oc_row "$idle" 37 '  ┃')"
+
+  # Shell prompts never pass as the rail, and a bare shell stays unknown.
+  assert_screen "cwd-led shell prompt under the floor" unknown "$CAPS_STYLED" \
+    "$(_oc_row "$idle" 39 "  $(printf '~')/fm-opencode-check/wt %")"
+  assert_screen "agent-glyph prompt under the floor" unknown "$CAPS_STYLED" \
+    "$(_oc_row "$idle" 39 '  /tmp/fm-opencode-check/wt main ❯')"
+  assert_screen "leading shell glyph under the floor" unknown "$CAPS_STYLED" \
+    "$(_oc_row "$idle" 39 '  $ /tmp/fm-opencode-check/wt')"
+  assert_screen "bare shell after opencode exits on herdr" unknown "$CAPS_STYLED" \
+    $'Last login: Mon Dec 22 17:00:00\nuser@host wt % '
+  assert_screen "bare shell after opencode exits on cmux/orca" unknown "$CAPS_PLAIN" $'$ opencode\n$ '
+  pass "matrix: opencode 2.0.25's idle composer above its status rail reads empty cursorless; typed, unrelated and shell rows stay refused"
+}
+
 test_matrix_grok_titled_bottom_border() {
   # Grok 1.0.5 widened its titled BOTTOM border three columns past the top and
   # content rows. This is the idle capture from issue #3436; Herdr has no
@@ -1955,6 +2022,7 @@ test_matrix_pi_dollar_status_footer_is_empty
 test_matrix_opencode_leftbar_signals
 test_matrix_opencode_leftbar_cwd_furniture
 test_matrix_opencode_leftbar_abs_cwd_furniture
+test_matrix_opencode2_status_rail_cursorless
 test_matrix_grok_titled_bottom_border
 test_matrix_claude_titled_top_rule
 test_matrix_grok_144_approval_titled_bottom_border

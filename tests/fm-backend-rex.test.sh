@@ -428,9 +428,25 @@ PYFIX
   assert_equals 44 "$(rex_env "$dir" "fm_backend_rex_screen_read '$t' && printf %s \"\$FM_BACKEND_REX_CURSOR_Y\"")" \
     "the cursor row must be 0-based within the derived viewport"
   rm -f "$dir/fake/cursor/$u"
+  assert_equals empty "$(rex_env "$dir" "fm_backend_composer_state rex '$t'")" \
+    "the same screen read cursorless must read empty too, because OpenCode's status line under the sealed composer is its own furniture"
+  # The cursor still decides when the row under the composer is not that status
+  # line: replace it with unrelated output, which the cursorless read must treat
+  # as a live shape below the composer.
+  python3 - "$REX_OPENCODE_FIXTURE" "$dir/fake/capture/$u.vt" <<'PYFIX'
+import re, sys
+rows = re.sub(rb'\x1b\[\d+;\d+H$', b'', open(sys.argv[1], 'rb').read()).split(b'\r\n')
+assert b'ctrl+p' in rows[-2], rows[-2]
+rows[-2] = b'   unrelated output below the composer'
+open(sys.argv[2], 'wb').write(b'\r\n'.join(rows))
+PYFIX
+  printf '45;6' >"$dir/fake/cursor/$u"
+  assert_equals empty "$(rex_env "$dir" "fm_backend_composer_state rex '$t'")" \
+    "an idle composer under the cursor must read empty whatever is drawn below it"
+  rm -f "$dir/fake/cursor/$u"
   out=$(rex_env "$dir" "fm_backend_composer_state rex '$t'")
   [ "$out" != empty ] && [ "$out" != pending ] \
-    || fail "the same screen read cursorless must not claim a definite verdict, got $out"
+    || fail "a cursorless read with unrelated output below the composer must not claim a definite verdict, got $out"
   printf '99;1' >"$dir/fake/cursor/$u"
   assert_equals "$out" "$(rex_env "$dir" "fm_backend_composer_state rex '$t'")" \
     "a cursor outside the viewport must be ignored, falling back to the cursorless read"
