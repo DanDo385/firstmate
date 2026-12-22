@@ -2694,9 +2694,14 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
 # wrapped draft adds rows to the pair, and a dead shell prints its prompt
 # below the status row, so each of those fails the proof and stays `unknown`.
 # A single prompt row carrying text is a visible draft: `pending` on a styled
-# capture, `unknown` on an unstyled one where ghost text is unreadable. An
-# identity, when known, must be agy and idle/done for `empty`; a working or
-# blocked agy may be parked on a prompt the structure cannot see.
+# capture, `unknown` on an unstyled one where ghost text is unreadable. The
+# one exception is agy's input hint, drawn in palette colour 8 after the glyph
+# while typed text keeps the default colour even with the same words (live,
+# agy 1.6.1 on Herdr 0.9.3, tests/fixtures/agy-1.6.1-hint): inside this proof
+# only, a styled row whose every visible character after the glyph is colour 8
+# reads as empty (_fm_composer_agy_hint_only). An identity, when known, must be
+# agy and idle/done for `empty`; a working or blocked agy may be parked on a
+# prompt the structure cannot see.
 _fm_composer_agy_pair_verdict() {  # <screen> <styled> <agy-status-or-empty>
   local screen=$1 styled=$2 agent_status=$3 open close row raw open_rule close_rule prompt status content total
   open=$FM_COMPOSER_SCAN_PI_OPEN
@@ -2724,7 +2729,8 @@ _fm_composer_agy_pair_verdict() {  # <screen> <styled> <agy-status-or-empty>
   content=$(_fm_composer_row_content "$(_fm_composer_screen_row "$((open + 1))" "$screen")" "$styled")
   content=${content#>}
   fm_composer_normalize_trim_var content
-  if [ -n "$content" ]; then
+  if [ -n "$content" ] \
+     && ! { [ "$styled" = 1 ] && _fm_composer_agy_hint_only "$(_fm_composer_screen_row "$((open + 1))" "$screen")"; }; then
     if [ "$styled" = 1 ]; then printf 'pending'; else printf 'unknown'; fi
     return 0
   fi
@@ -2732,6 +2738,69 @@ _fm_composer_agy_pair_verdict() {  # <screen> <styled> <agy-status-or-empty>
     ''|idle|done) printf 'empty' ;;
     *) printf 'unknown' ;;
   esac
+}
+
+# _fm_composer_agy_hint_only: 0 when the styled agy prompt row is the `>`
+# glyph followed only by whitespace and at least one visible character, every
+# one drawn in palette colour 8 (SGR 38;5;8 or 38:5:8). Any character in the
+# default or another colour, a run where colour 8 was reset or replaced, a
+# non-SGR escape, or a row with no colour-8 text returns 1. Called only by
+# _fm_composer_agy_pair_verdict after its whole idle structure holds; the
+# shared ghost rule (fm_composer_strip_ghost) is deliberately not widened.
+_fm_composer_agy_hint_only() {  # <styled-row>
+  printf '%s\n' "${1-}" | LC_ALL=C awk '
+    function apply_sgr(params,   a, k, p, code, f, nf) {
+      if (params == "") params = "0"
+      k = split(params, a, ";")
+      for (p = 1; p <= k; p++) {
+        code = a[p]
+        if (index(code, ":") > 0) {
+          nf = split(code, f, ":")
+          if (f[1] == "38") fg = (f[2] == "5" && nf == 3 && f[3] == "8") ? "8" : "other"
+          continue
+        }
+        if (code == "" || code == "0" || code == "39") { fg = "default"; continue }
+        if (code == "38") {
+          if (a[p + 1] == "5" && p + 2 <= k) { fg = (a[p + 2] == "8") ? "8" : "other"; p += 2; continue }
+          if (a[p + 1] == "2" && p + 4 <= k) { fg = "other"; p += 4; continue }
+          bad = 1; return
+        }
+        if (code == "48" || code == "58") {
+          if (a[p + 1] == "5") { p += 2; continue }
+          if (a[p + 1] == "2") { p += 4; continue }
+          bad = 1; return
+        }
+        if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) fg = "other"
+      }
+    }
+    {
+      line = $0; sub(/\r$/, "", line)
+      n = length(line); i = 1; fg = "default"; glyph = 0; hint = 0; bad = 0
+      while (i <= n && !bad) {
+        c = substr(line, i, 1)
+        if (c == "\033") {
+          if (substr(line, i + 1, 1) != "[") { bad = 1; break }
+          j = i + 2; params = ""
+          while (j <= n && substr(line, j, 1) !~ /[@-~]/) { params = params substr(line, j, 1); j++ }
+          if (j > n || substr(line, j, 1) != "m") { bad = 1; break }
+          apply_sgr(params)
+          i = j + 1
+          continue
+        }
+        if (c ~ /[ \t]/) { i++; continue }
+        if (!glyph) {
+          if (c != ">") { bad = 1; break }
+          glyph = 1
+        } else if (fg == "8") {
+          hint = 1
+        } else {
+          bad = 1
+        }
+        i++
+      }
+      ok = (!bad && glyph && hint)
+    }
+    END { exit ok ? 0 : 1 }'
 }
 
 # fm_composer_agy_feedback_survey: agy sometimes replaces its input box with a

@@ -3234,6 +3234,36 @@ test_herdr_agy_exit_skips_only_its_feedback_survey() {
     grep -Eq '^pane send-text %7 /quit( |$)' "$dir/fake/herdr-log" || fail "agy's exit command must follow the skip"
   done
 
+  # Live, the Skip restores the input box with agy's colour-8 hint after the
+  # glyph (tests/fixtures/agy-1.6.1-hint): one 0, then a clean stop. The same
+  # words typed in the default colour are a draft: one 0, then a refusal.
+  id=rl-agy-survey-hint
+  agy_herdr_survey_case agy-survey-hint "$id" idle || return 0
+  dir=$HERDR_CASE_DIR
+  cp "$ROOT/tests/fixtures/agy-1.6.1-hint/hint.ansi" "$dir/fake/herdr-screen-after-skip"
+  out=$(FM_CONTROL_SETTLE_WAIT=0.2 run_control "$dir" "$id" exit); rc=$?
+  expect_code 0 "$rc" "agy showing its colour-8 hint after the Skip should stop: $out"
+  assert_contains "$out" "stopped $id" "the agent should be reported stopped"
+  sent=$(grep -E '^pane send-(text|keys) ' "$dir/fake/herdr-log" | awk '{print $1, $2, $4}')
+  [ "$(printf '%s\n' "$sent" | head -1)" = 'pane send-text 0' ] \
+    || fail "the first input must be one 0 for Skip, got: $sent"
+  [ "$(printf '%s\n' "$sent" | grep -c '^pane send-text 0$')" = 1 ] || fail "0 must be pressed exactly once: $sent"
+  grep -Eq '^pane send-text %7 /quit( |$)' "$dir/fake/herdr-log" || fail "agy's exit command must follow the hint"
+  [ ! -f "$dir/fake/herdr-agent-registration" ] || fail "the agent must have stopped"
+
+  id=rl-agy-survey-hint-words
+  agy_herdr_survey_case agy-survey-hint-words "$id" idle || return 0
+  dir=$HERDR_CASE_DIR
+  sed $'s/\033\\[38;5;8mAuto mode/Auto mode/' "$ROOT/tests/fixtures/agy-1.6.1-hint/hint.ansi" > "$dir/fake/herdr-screen-after-skip"
+  ! cmp -s "$ROOT/tests/fixtures/agy-1.6.1-hint/hint.ansi" "$dir/fake/herdr-screen-after-skip" \
+    || fail "the default-coloured hint words must differ from the capture"
+  out=$(FM_CONTROL_SETTLE_WAIT=0.2 run_control "$dir" "$id" exit); rc=$?
+  expect_code 1 "$rc" "the hint's words in the default colour must refuse: $out"
+  assert_contains "$out" "not proven empty" "the refusal should say the composer is not proven empty"
+  [ "$(grep -cE '^pane send-(text|keys) ' "$dir/fake/herdr-log")" = 1 ] \
+    || fail "only the one 0 may be typed before the refusal: $(grep -E '^pane send' "$dir/fake/herdr-log")"
+  [ -f "$dir/fake/herdr-agent-registration" ] || fail "a refused exit must leave the agent running"
+
   # A draft under the survey: one 0, then a refusal with nothing more typed.
   id=rl-agy-survey-draft
   agy_herdr_survey_case agy-survey-draft "$id" idle || return 0

@@ -1595,6 +1595,65 @@ test_agy_feedback_survey_is_recognized_only_by_its_whole_structure() {
   pass "fm_composer_agy_feedback_survey: agy's survey is recognized only by its whole structure under an idle or done agy"
 }
 
+# After the survey's Skip, agy 1.6.1 redraws its input box with a hint in
+# palette colour 8 after the `>` glyph, while typed text there has the default
+# colour even when it repeats the hint's exact words (captured live on Herdr
+# 0.9.3, home folder renamed). Colour is the evidence, never the wording.
+AGY_HINT_DIR="$ROOT/tests/fixtures/agy-1.6.1-hint"
+
+test_agy_colour_8_hint_reads_empty_only_inside_the_whole_structure() {
+  local hint plain esc=$'\033' words idle_status
+  hint=$(<"$AGY_HINT_DIR/hint.ansi")
+  plain=$(fm_composer_strip_ansi < "$AGY_HINT_DIR/hint.ansi" | tr -d '\r')
+  words='Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+  assert_screen "agy hint capture on herdr" empty "$CAPS_STYLED" "$hint" '' $'agy\tidle'
+  assert_screen "agy hint capture under a done agy" empty "$CAPS_STYLED" "$hint" '' $'agy\tdone'
+  assert_screen "agy hint capture, identity probe absent" empty "$CAPS_STYLED" "$hint" '' probe-absent
+  assert_screen "agy hint capture on zellij" empty "$CAPS_STYLED_NOID" "$hint"
+  assert_screen "agy cleared capture" empty "$CAPS_STYLED" "$(<"$AGY_HINT_DIR/cleared.ansi")" '' $'agy\tidle'
+
+  # Typed text stays a draft: the live captures, then the same words typed
+  # into the hint screen's own structure in the default or another colour.
+  assert_screen "agy draft capture" unknown "$CAPS_STYLED" "$(<"$AGY_HINT_DIR/draft.ansi")" '' $'agy\tidle'
+  assert_screen "agy same-words draft capture" unknown "$CAPS_STYLED" \
+    "$(<"$AGY_HINT_DIR/draft-same-words.ansi")" '' $'agy\tidle'
+  idle_status=$(printf '%s\n' "$hint" | tail -1)
+  printf '%s\n' "$idle_status" | grep -q '? for shortcuts' || fail "the hint capture must keep agy's idle status row"
+  assert_screen "hint words in the default colour" pending "$CAPS_STYLED" \
+    "${hint//"${esc}[38;5;8m${words}"/"${esc}[39m${words}"}" '' $'agy\tidle'
+  assert_screen "hint words with no colour at all" pending "$CAPS_STYLED" \
+    "${hint//"${esc}[38;5;8m${words}"/"${words}"}" '' $'agy\tidle'
+  assert_screen "hint words in colour 7" pending "$CAPS_STYLED" \
+    "${hint//"${esc}[38;5;8m${words}"/"${esc}[38;5;7m${words}"}" '' $'agy\tidle'
+  assert_screen "hint words in colour 88" pending "$CAPS_STYLED" \
+    "${hint//"${esc}[38;5;8m${words}"/"${esc}[38;5;88m${words}"}" '' $'agy\tidle'
+  assert_screen "hint words in truecolor grey" pending "$CAPS_STYLED" \
+    "${hint//"${esc}[38;5;8m${words}"/"${esc}[38;2;200;200;200m${words}"}" '' $'agy\tidle'
+  assert_screen "colour-8 hint followed by default-coloured text" pending "$CAPS_STYLED" \
+    "${hint//"${words}${esc}[0m"/"${words}${esc}[0m x"}" '' $'agy\tidle'
+  assert_screen "colour-8 hint followed by colour-7 text" pending "$CAPS_STYLED" \
+    "${hint//"${words}${esc}[0m"/"${words}${esc}[38;5;7mx${esc}[0m"}" '' $'agy\tidle'
+  assert_screen "default-coloured text before the colour-8 hint" pending "$CAPS_STYLED" \
+    "${hint//"${esc}[38;5;8m${words}"/"x${esc}[38;5;8m${words}"}" '' $'agy\tidle'
+  assert_screen "colour 8 reset to default inside the hint" pending "$CAPS_STYLED" \
+    "${hint//"${esc}[38;5;8mAuto mode"/"${esc}[38;5;8mAuto${esc}[39m mode"}" '' $'agy\tidle'
+  # Without styling the hint cannot be told from typed text.
+  assert_screen "agy hint capture without styling" unknown "$CAPS_PLAIN" "$plain"
+  assert_screen "agy hint capture without styling on herdr" pending "$CAPS_STYLED" "$plain" '' $'agy\tidle'
+
+  # The colour rule lives only inside agy's whole idle structure.
+  assert_screen "colour-8 hint while herdr reports working" unknown "$CAPS_STYLED" "$hint" '' $'agy\tworking'
+  assert_screen "colour-8 hint while herdr reports blocked" unknown "$CAPS_STYLED" "$hint" '' $'agy\tblocked'
+  assert_screen "colour-8 hint under a claude identity" unknown "$CAPS_STYLED" "$hint" '' $'claude\tidle'
+  assert_screen "colour-8 hint over a busy status row" unknown "$CAPS_STYLED" \
+    "$(printf '%s\n' "$hint" | sed '$s/? for shortcuts/esc to cancel  /')" '' $'agy\tidle'
+  assert_screen "colour-8 hint above a dead shell" unknown "$CAPS_STYLED" "$(printf '%s\n' "$hint" '$ ')" '' $'agy\tidle'
+  assert_screen "colour-8 text after a bare shell prompt" unknown "$CAPS_STYLED_NOID" "> ${esc}[38;5;8mold output${esc}[0m"
+  assert_screen "colour-8 placeholder in another tool's bordered box" pending-unproven "$CAPS_STYLED_NOID" \
+    "$(printf '%s\n' 'output' '╭──────────╮' "│ > ${esc}[38;5;8mhint${esc}[0m │" '╰──────────╯')"
+  pass "fm_composer_classify_screen: agy's colour-8 hint reads empty only inside its whole idle structure; any other colour, mixed colours or an unstyled capture stays a draft or unknown"
+}
+
 test_lower_dead_shell_invalidates_cursorless_candidate() {
   local stale live out
   stale=$'old transcript\n❯\nprocess exited\n$'
@@ -1904,6 +1963,7 @@ test_bare_wrap_region_classifies
 test_contiguous_transcript_reanchors_on_live_prompt
 test_agy_idle_composer_is_proven_by_its_whole_structure
 test_agy_feedback_survey_is_recognized_only_by_its_whole_structure
+test_agy_colour_8_hint_reads_empty_only_inside_the_whole_structure
 test_lower_dead_shell_invalidates_cursorless_candidate
 test_cursorless_bare_wrap_region_classifies
 test_cursorless_container_rejects_contiguous_lower_activity
