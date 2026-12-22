@@ -856,6 +856,22 @@ The token-free live guard refreshes the evidence and fails naming the omp versio
 bin/fm-test-run.sh tests/fm-omp-worker-permission-live.test.sh
 ```
 
+## Codex worker tool exclusions
+
+[Worker tool exclusions](../configuration.md#worker-tool-exclusions-configcrew-exclude-tools) owns the contract; this record owns the listing evidence for codex-cli 0.179.0 on macOS, verified on 2026-12-22 with listing commands only (no session, exec, login, or model request).
+
+- `codex mcp list --json` prints a JSON array of objects with `name` and a boolean `enabled`; adding `-c mcp_servers.<name>.enabled=false` flips that server to `false`, a hyphenated name such as `computer-use` works as a bare key, and naming a server that is not configured makes the command exit 1.
+- `codex plugin list --json` prints an object with `installed` and `available` arrays; without `--disable plugins` it also requests a remote plugin catalog, and with `--disable plugins` it lists nothing and makes no request (a run with outbound network denied printed no request warning).
+- `codex features list` prints one `name stage state` line per feature, and `--disable plugins --disable apps --disable skill_mcp_dependency_install` shows each of those as `false`; an unknown feature name makes the command exit 1.
+- Any codex invocation, these listings included, refreshes codex's own `~/.codex/tmp/arg0-macos`; the proof itself writes nothing.
+
+Only a live session can show that a TUI launch with these flags starts no MCP server, plugin, or app tool, so the listings are the launch-time evidence and the version pin stops a changed release from being trusted.
+The token-free live guard reruns the proof against the installed codex with outbound network denied on macOS, and fails naming the version when codex is not the verified release:
+
+```sh
+bin/fm-test-run.sh tests/fm-codex-tool-exclude-live.test.sh
+```
+
 ## Secondmate busy contract
 
 Verified 2026-09-22 on this host with Claude Code 2.1.278, OpenCode 1.18.31, Pi 0.86.1, and Grok 1.0.40.
