@@ -2066,12 +2066,18 @@ An absent file, or `bypass`, keeps the unrestricted launch so an unconfigured ho
 | --- | --- | --- | --- |
 | `config/agy-permission-mode` | `sandbox` | `--mode auto --sandbox` plus `--add-dir` for this home's `state/`, the task's `data/<id>`, the code root's `.agents/skills`, and the worktree's Git common directory | Eligible for `local-only` work |
 | `config/opencode-permission-mode` | `ask` | A permission map that allows reads and edits and asks for everything else | Attended only |
+| `config/opencode-permission-mode` | `worker` | A permission map that denies every action first, then allows reads, edits, this home's `state/`, the task's `data/<id>` and the code root's `.agents/skills`, and a shell allow list for local Git, the task's status and inbox commands, and common test and build runners | Eligible for unattended `local-only` work |
 | `config/omp-permission-mode` | `ask` | `--approval-mode always-ask-cached` in place of `--auto-approve` | Attended only |
 
 The agy sandbox lets the worker edit its worktree, commit, and report status without prompts, while writes elsewhere and all network use fail inside the sandbox unless someone approves agy's request to leave it.
 So `git push`, `gh`, and the no-mistakes pipeline cannot run from a sandboxed agy worker, and a ship on a publishing delivery mode stops at its first push.
 The whole `state/` directory is granted because a worker's status log is a file there.
 OpenCode and omp have no unattended reviewer, so their asking modes park the worker on each shell command until someone answers in its pane; use them only for attended work.
+OpenCode `worker` needs no reviewer because no rule in its map resolves to asking: the worker edits its worktree, runs tests, commits, and reports status unattended, and every other action is refused back to it, including `git push`, network commands, web tools, MCP and plugin tools, subagents, questions to the user, and reads or writes outside the granted directories.
+OpenCode removes each refused tool from the model's tool list, so `worker` also honors [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools).
+The shell allow list is a scope guard, not containment: an allowed test or build runner executes code the worker can edit, and OpenCode has no operating-system sandbox, so a worker that deliberately writes a malicious test can still act with the user's permissions.
+A ship on a publishing delivery mode stops at its first push, and `worker` refuses an OpenCode secondmate, which needs the supervision commands it would block.
+omp has no equivalent mode yet: its allow rules match only single literal commands, so the compound status line every worker brief uses would park or be refused.
 Muse has no supervised mode: its sandbox cannot grant the Firstmate channels or Git data outside the worktree, and with the sandbox off its approval judge passed a destructive command unprompted, so Muse stays bypass-only and is ineligible where policy forbids unrestricted approval.
 
 `bin/fm-spawn.sh` reads all three files before any spawn or relaunch mutation, whatever harness the spawn selects.
@@ -2098,6 +2104,7 @@ It does not apply to a secondmate's own agent, which neither reads nor refuses o
 | `claude` | Launches with `--disallowedTools '<names>'`, so each listed tool's schema is absent from every model request, not only denied at call time. An entry may also be an MCP server name such as `mcp__<server>`, which hides all of that server's tools. Applies to every ship and scout spawn and relaunch. |
 | `pi`, `pi-signed` | Hides listed tool names, MCP tools included, on every ship and scout spawn and relaunch. |
 | `agy` | agy cannot hide tools, so the launch proceeds only when no listed tool can exist in the worker: every entry is an `mcp__` name or a capitalized Claude Code built-in name (agy's own built-ins are lowercase snake_case), and agy itself, asked from the task's directory (`agy mcp list`, `agy plugin list`), reports no MCP server configured and no plugin installed. It says so on stderr. Any other entry, server, plugin, or unreadable answer refuses the launch. |
+| `opencode` | Hides tools only under `config/opencode-permission-mode` `worker`, whose map denies, and OpenCode therefore removes from the model request, every tool it does not name, MCP tools included; the launch proceeds when no entry names a tool the map keeps (`read`, `glob`, `grep`, `list`, `skill`, `edit`, `write`, `patch`, `shell`, `bash`) and says so on stderr. Without that mode, or with such an entry, the launch refuses. |
 | Every other runtime, and a raw launch command | The launch refuses with an error naming `config/crew-exclude-tools`, because that runtime has no verified way to hide tools. |
 
 A relaunch validates the list and the replacement runtime's support before stopping the running worker, so an exclusion-list refusal preserves the running agent.

@@ -7,6 +7,9 @@
 # Name verification belongs inside the worker's loaded-tool registry, never
 # in an out-of-band server connection from these launch-time checks.
 
+# shellcheck source=bin/fm-harness-permission-lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-harness-permission-lib.sh"
+
 # fm_exclude_tools_names <config-dir>: print the comma-joined names, empty when
 # the file is absent or lists nothing. Non-zero with the reason on stderr when
 # the file or an entry is invalid.
@@ -68,10 +71,11 @@ fm_exclude_tools_agy_loads_none() {
 
 # fm_exclude_tools_check <harness> <raw-launch 0|1> <config-dir> [<dir>]:
 # succeed when this launch can honor the home's list (empty list, a runtime
-# that hides tools, or agy proven to load none of them when started in <dir>);
+# that hides tools, agy proven to load none of them when started in <dir>, or
+# OpenCode under its worker permission map with no listed name left available);
 # otherwise refuse naming the file. Prints the names on stdout.
 fm_exclude_tools_check() {
-  local harness=$1 raw=$2 config=$3 dir=${4:-.} names
+  local harness=$1 raw=$2 config=$3 dir=${4:-.} names mode
   names=$(fm_exclude_tools_names "$config") || return 1
   if [ -n "$names" ]; then
     if [ "$raw" = 1 ]; then
@@ -91,6 +95,18 @@ fm_exclude_tools_check() {
         return 1
       fi
       ;;
+    opencode)
+      # The worker map (bin/fm-harness-permission-lib.sh) denies every tool it
+      # does not name, and OpenCode drops a denied tool from the model's tool
+      # list, so the list is honored when no entry names a tool the map keeps.
+      mode=$(fm_harness_permission_mode "$config" opencode) || return 1
+      if [ "$mode" = worker ] && fm_exclude_tools_opencode_worker_hides "$names"; then
+        echo "note: config/crew-exclude-tools is honored for opencode because its worker permission map removes every tool it does not name" >&2
+      else
+        echo "error: config/crew-exclude-tools lists tools to hide, and opencode hides tools only under config/opencode-permission-mode worker, whose map must not keep a listed name; set that mode, remove such an entry, or launch a runtime that supports exclusion (claude, pi, pi-signed)" >&2
+        return 1
+      fi
+      ;;
     *)
       echo "error: config/crew-exclude-tools lists tools to hide, but the $harness runtime cannot hide tools, so this launch is refused rather than running with them available; empty the file or launch a runtime that supports exclusion (claude, pi, pi-signed)" >&2
       return 1
@@ -98,4 +114,17 @@ fm_exclude_tools_check() {
     esac
   fi
   printf '%s' "$names"
+}
+
+# fm_exclude_tools_opencode_worker_hides <names>: succeed when no listed name is
+# a tool the OpenCode worker map keeps available (fm_opencode_worker_tools).
+fm_exclude_tools_opencode_worker_hides() {
+  local names=$1 name kept
+  kept=$(fm_opencode_worker_tools)
+  local IFS=,
+  for name in $names; do
+    if printf '%s\n' "$kept" | grep -qxF -- "$name"; then
+      return 1
+    fi
+  done
 }

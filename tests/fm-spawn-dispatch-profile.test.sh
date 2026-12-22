@@ -1196,6 +1196,114 @@ test_opencode_permission_mode_ask_replaces_allow_all() {
   pass "config/opencode-permission-mode=ask replaces the allow-all map and unknown values refuse"
 }
 
+# The OpenCode config the launch line carries, parsed as JSON.
+opencode_launch_config() {  # <launch-log>
+  fm_test_launch_unframe "$(cat "$1")" | sed -n "s/.*OPENCODE_CONFIG_CONTENT='\([^']*\)'.*/\1/p" | jq -c .
+}
+
+# config/opencode-permission-mode=worker: the unattended map denies every
+# action first, allows the worker loop with this task's own paths, and never
+# resolves to ask; the live proof is tests/fm-opencode-worker-permission-live.test.sh.
+test_opencode_permission_mode_worker_scopes_the_launch() {
+  local rec id=profile-opencode-perm-worker-z45 out status cfg
+  rec=$(make_spawn_case profile-opencode-perm-worker opencode "$id")
+  read_case_record "$rec"
+  printf 'worker\n' > "$HOME_DIR/config/opencode-permission-mode"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --model opencode-go/deepseek-v4.1-flash)
+  status=$?
+  expect_code 0 "$status" "opencode worker spawn should succeed"$'\n'"$out"
+  cfg=$(opencode_launch_config "$LAUNCH_LOG") || fail "the opencode worker launch config is not valid JSON"
+  [ -n "$cfg" ] || fail "the opencode worker launch carried no config"
+  printf '%s' "$cfg" | jq -e '.model == "opencode-go/deepseek-v4.1-flash"' >/dev/null \
+    || fail "the worker launch lost the selected model: $cfg"
+  printf '%s' "$cfg" | jq -e '.permission | to_entries[0] == {key: "*", value: "deny"}' >/dev/null \
+    || fail "the worker map must deny every action before allowing any"
+  printf '%s' "$cfg" | jq -e '[.. | strings | select(. == "ask" or . == "allow")] | index("ask") == null' >/dev/null \
+    || fail "the worker map must never resolve to ask, which parks an unattended worker"
+  printf '%s' "$cfg" | jq -e '.permission.edit == "allow" and .permission.read["*"] == "allow" and .permission.read["*.env"] == "deny"' >/dev/null \
+    || fail "the worker map must allow edits and reads except .env files: $cfg"
+  printf '%s' "$cfg" | jq -e --arg id "$id" '.permission.external_directory as $e
+    | ($e | to_entries[0] == {key: "*", value: "deny"})
+    and ([$e | keys[] | select(endswith("/state/*"))] | length > 0)
+    and ([$e | keys[] | select(endswith("/data/" + $id + "/*"))] | length > 0)
+    and ([$e | keys[] | select(endswith("/.agents/skills/*"))] | length > 0)
+    and ([$e | to_entries[] | select(.value == "allow")] | length) <= 6' >/dev/null \
+    || fail "the worker map must grant only state/, the task's data and the skills outside the worktree: $cfg"
+  printf '%s' "$cfg" | jq -e --arg id "$id" '.permission.bash as $b
+    | ($b | to_entries[0] == {key: "*", value: "deny"})
+    and $b["git status"] == "allow" and $b["git push *"] == null
+    and ([$b | to_entries[] | select(.key | test("^git -C .+ commit \\*$")) | .value] | index("allow") != null)
+    and ([$b | to_entries[] | select(.key | test("^echo \\* >> \u0027.*/state/" + $id + "\\.status\u0027$")) | .value] == ["allow"])
+    and ([$b | to_entries[] | select(.key | test("^mv \u0027.*/state/" + $id + "\\.inbox\u0027/\\* ")) | .value] == ["allow"])
+    and ($b | to_entries | last == {key: "find *-fls*", value: "deny"})' >/dev/null \
+    || fail "the worker shell rules lost the deny-first base, the task's Git, status or inbox commands, or the trailing denies: $cfg"
+  printf '%s' "$cfg" | jq -e '[.permission.bash | keys[] | select(test("^(curl|wget|gh|ssh|rm|sudo|npm install|git push|git fetch)"))] | length == 0' >/dev/null \
+    || fail "the worker map must not allow network, publication or deletion commands: $cfg"
+  pass "config/opencode-permission-mode=worker launches OpenCode with the deny-first, task-scoped worker map"
+}
+
+# Under the worker map OpenCode drops every tool the map does not name, so a
+# non-empty config/crew-exclude-tools is honored unless an entry names a tool
+# the map keeps; without the worker map the list still refuses the launch.
+test_opencode_worker_mode_honors_the_exclusion_list() {
+  local rec id out status
+  id=excl-opencode-worker-z46
+  rec=$(make_spawn_case excl-opencode-worker opencode "$id")
+  read_case_record "$rec"
+  printf 'worker\n' > "$HOME_DIR/config/opencode-permission-mode"
+  write_exclude_file "$HOME_DIR" 'mcp__plugin_vercel_vercel' 'Artifact' 'SendMessage'
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  status=$?
+  expect_code 0 "$status" "an opencode worker spawn with Claude and MCP exclusions should launch"$'\n'"$out"
+  assert_contains "$out" "honored for opencode because its worker permission map removes every tool it does not name" \
+    "the opencode worker launch must say how the list is honored"
+  [ -s "$LAUNCH_LOG" ] || fail "the opencode worker launch did not start"
+
+  id=excl-opencode-worker-kept-z47
+  rec=$(make_spawn_case excl-opencode-worker-kept opencode "$id")
+  read_case_record "$rec"
+  printf 'worker\n' > "$HOME_DIR/config/opencode-permission-mode"
+  write_exclude_file "$HOME_DIR" 'mcp__srv__writeTool' 'shell'
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  status=$?
+  expect_code 1 "$status" "an exclusion naming a tool the worker map keeps must refuse"
+  assert_contains "$out" "opencode hides tools only under config/opencode-permission-mode worker" "the refusal must explain the worker-map condition"
+  [ ! -s "$LAUNCH_LOG" ] || fail "opencode launched with an exclusion it cannot honor"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the opencode exclusion refusal still wrote a task record"
+
+  for mode in absent ask; do
+    id=excl-opencode-$mode-z48
+    rec=$(make_spawn_case "excl-opencode-$mode" opencode "$id")
+    read_case_record "$rec"
+    [ "$mode" = absent ] || printf '%s\n' "$mode" > "$HOME_DIR/config/opencode-permission-mode"
+    write_exclude_file "$HOME_DIR" 'mcp__srv__writeTool'
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+    status=$?
+    expect_code 1 "$status" "opencode with permission mode $mode must still refuse a non-empty exclusion list"
+    assert_contains "$out" "config/crew-exclude-tools" "the $mode refusal must name the config file"
+    [ ! -s "$LAUNCH_LOG" ] || fail "opencode with permission mode $mode launched despite the exclusion list"
+  done
+  pass "the opencode worker map honors a non-empty exclusion list and every other opencode mode still refuses it"
+}
+
+# The worker map scopes ship and scout workers; an OpenCode secondmate needs its
+# supervision commands, so the spawn refuses before any record exists.
+test_opencode_worker_mode_refuses_a_secondmate() {
+  local rec id=profile-opencode-worker-sm-z49 sm out status
+  rec=$(make_spawn_case profile-opencode-worker-sm opencode "$id")
+  read_case_record "$rec"
+  printf 'worker\n' > "$HOME_DIR/config/opencode-permission-mode"
+  sm="$CASE_DIR/secondmate-home"
+  make_seeded_secondmate_home "$sm" "$id"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate opencode 2>&1)
+  status=$?
+  expect_code 1 "$status" "an opencode secondmate under the worker map must refuse"$'\n'"$out"
+  assert_contains "$out" "config/opencode-permission-mode worker scopes ship and scout workers only" "the refusal must name the file and its scope"
+  [ ! -s "$LAUNCH_LOG" ] || fail "an opencode secondmate launched under the worker map"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the secondmate refusal still wrote a task record"
+  pass "config/opencode-permission-mode=worker refuses an OpenCode secondmate before any record exists"
+}
+
 test_opencode_without_effort_keeps_launch_config_unchanged() {
   local rec id out status launch
   id=profile-opencode-noeffort-z7b
@@ -3087,6 +3195,9 @@ test_cursor_refuses_model_absent_from_live_catalog
 test_cursor_failed_catalog_probe_does_not_block_spawn
 test_opencode_threads_model_and_effort_variant
 test_opencode_permission_mode_ask_replaces_allow_all
+test_opencode_permission_mode_worker_scopes_the_launch
+test_opencode_worker_mode_honors_the_exclusion_list
+test_opencode_worker_mode_refuses_a_secondmate
 test_opencode_without_effort_keeps_launch_config_unchanged
 test_opencode_emits_variant_for_openai_family_effort
 test_opencode_omits_variant_when_model_family_lacks_effort

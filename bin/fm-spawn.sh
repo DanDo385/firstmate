@@ -3495,6 +3495,14 @@ if [ "$HARNESS" = hermes ]; then
   fm_hermes_gateway_check "$HERMES_PROFILE_HOME" "${HERMES_PROFILE:-${HERMES_PROFILE_HOME##*/}}" || exit 1
 fi
 
+# The OpenCode worker map (bin/fm-harness-permission-lib.sh) scopes ship and
+# scout workers only; a secondmate under it would lose the supervision commands
+# it runs, so refuse before provisioning rather than launch a crippled agent.
+if [ "$KIND" = secondmate ] && [ "$HARNESS" = opencode ] && [ "$OPENCODE_PERMISSION_MODE" = worker ]; then
+  echo "error: config/opencode-permission-mode worker scopes ship and scout workers only; an OpenCode secondmate would lose the supervision commands it needs, so this launch is refused" >&2
+  exit 1
+fi
+
 # config/crew-exclude-tools (header above): refuse before worker provisioning
 # if this launch cannot honor the list. Secondmate agents are not covered.
 EXCLUDE_TOOLS=
@@ -8153,10 +8161,21 @@ case "$LAUNCH" in
   LAUNCH=${LAUNCH//__AGYPERM__/$AGY_PERM}
   ;;
 esac
-OPENCODE_PERM='{"*":"allow"}'
-[ "$OPENCODE_PERMISSION_MODE" != ask ] \
-  || OPENCODE_PERM='{"*":"ask","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow"}'
-LAUNCH=${LAUNCH//__OPENCODEPERM__/$OPENCODE_PERM}
+case "$LAUNCH" in
+*__OPENCODEPERM__*)
+  case "$OPENCODE_PERMISSION_MODE" in
+  ask) OPENCODE_PERM='{"*":"ask","read":"allow","edit":"allow","glob":"allow","grep":"allow","list":"allow"}' ;;
+  worker)
+    OPENCODE_PERM=$(fm_opencode_worker_permission "$STATE" "$DATA/$ID" "$FM_ROOT/.agents/skills" "$WT" "$FM_ROOT" "$ID") || {
+      echo "error: could not build the worker permission map for $ID's opencode launch" >&2
+      exit 1
+    }
+    ;;
+  *) OPENCODE_PERM='{"*":"allow"}' ;;
+  esac
+  LAUNCH=${LAUNCH//__OPENCODEPERM__/$OPENCODE_PERM}
+  ;;
+esac
 OMP_APPROVAL='--auto-approve'
 [ "$OMP_PERMISSION_MODE" != ask ] || OMP_APPROVAL='--approval-mode always-ask-cached'
 LAUNCH=${LAUNCH//__OMPAPPROVAL__/$OMP_APPROVAL}

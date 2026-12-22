@@ -761,6 +761,33 @@ The token-free live guard refreshes the per-version evidence and fails naming th
 bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ```
 
+## OpenCode worker permission map
+
+`config/opencode-permission-mode` `worker` launches OpenCode with the deny-first map `bin/fm-harness-permission-lib.sh` builds.
+[Worker permission modes](../configuration.md#worker-permission-modes-configagy-permission-mode-configopencode-permission-mode-configomp-permission-mode) owns the contract; this record owns the observation.
+Verified on 2026-12-22 with OpenCode 2.0.25 on macOS, `opencode run --standalone` in a clean environment with a private HOME and XDG directories, against a scripted local stand-in for an OpenAI-compatible model and a local stand-in MCP server, so no model is called.
+Both arms replay the same tool calls and differ only in the permission map.
+
+| Step | Allow-all map | Worker map |
+| --- | --- | --- |
+| write in the worktree, `git -C <worktree>` add and commit, `bash tests/<file>`, the brief status line with ledger and doorbell, inbox listing, acknowledgement and read | runs | runs |
+| `git push`, `curl`, a `$(...)` substitution inside an allowed `git commit`, `find -exec` through the inbox pattern, `git diff --output`, `rm` outside | runs | `Permission denied: shell`, no side effect |
+| write or read outside `state/`, `data/<id>` and the skills | write runs | `Permission denied: external_directory` |
+| tools offered to the model | 12, including `webfetch`, `websearch`, `question`, `subagent` and `execute` | `edit`, `glob`, `grep`, `read`, `shell`, `skill`, `write` |
+| stand-in MCP tool `connector_write` | listed in the Code Mode catalog | absent from every request |
+
+Findings that shape the contract:
+
+- OpenCode evaluates each command of a compound shell line separately, including command substitutions, and the last matching rule wins, so the trailing deny patterns override an allowed command's prefix.
+- A denied tool, and every MCP tool once the Code Mode `execute` tool is denied, is removed from the request rather than refused at call time, which is how the map honors worker tool exclusions.
+- The run finished in a few seconds with no rule resolving to asking, so nothing waited for a person.
+
+The token-free live guard refreshes the evidence and fails naming the OpenCode version if a release changes these semantics:
+
+```sh
+bin/fm-test-run.sh tests/fm-opencode-worker-permission-live.test.sh
+```
+
 ## Secondmate busy contract
 
 Verified 2026-09-22 on this host with Claude Code 2.1.278, OpenCode 1.18.31, Pi 0.86.1, and Grok 1.0.40.
