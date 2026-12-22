@@ -676,16 +676,21 @@ test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief() {
   pass "fm-spawn.sh: a claude spawn pre-trusts its worktree and launches with a readable brief doorbell"
 }
 
-# Claude Code 2.1.354 asks once per --add-dir folder no trusted folder covers,
+# Claude Code 2.1.354 asks once per --add-dir folder it does not already trust,
 # with "No, exit" preselected. Firstmate never answers it: the launch reports
 # that a person has to, keeps the record and window, and types nothing more.
-# Rows reconstructed from the observed heading and default plus the option
-# strings the 2.1.354 binary carries.
+# The screen is the question as captured live (tests/fixtures/claude-2.1.354-folder-question).
 claude_screen_wrapper() {  # <fakebin>
   mv "$1/tmux" "$1/tmux.fixture"
   cat > "$1/tmux" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = capture-pane ] && [ -n "${FM_FAKE_SCREEN_FILE:-}" ]; then
+  # FM_FAKE_TURN_ID: Claude's UserPromptSubmit hook has fired for that task.
+  if [ -n "${FM_FAKE_TURN_ID:-}" ] && [ -s "$FM_FAKE_TURN_STATE/$FM_FAKE_TURN_ID.busy-gen" ]; then
+    "$FM_FAKE_TURN_ROOT/bin/fm-busy-event.sh" apply "$FM_FAKE_TURN_STATE" "$FM_FAKE_TURN_ID" busy \
+      --gen "$(cat "$FM_FAKE_TURN_STATE/$FM_FAKE_TURN_ID.busy-gen")" --source claude-hook \
+      --event user-prompt-submit >/dev/null 2>&1
+  fi
   cat "$FM_FAKE_SCREEN_FILE"; exit 0
 fi
 exec "$(dirname "$0")/tmux.fixture" "$@"
@@ -693,9 +698,10 @@ SH
   chmod +x "$1/tmux"
 }
 
-claude_folder_spawn() {  # <case-dir> <id> <screen-file>
-  local case_dir=$1 id=$2 home proj wt fakebin
+claude_folder_spawn() {  # <case-dir> <id> <screen-file> [turn-starts]
+  local case_dir=$1 id=$2 home proj wt fakebin turn_id=
   home="$case_dir/home"; proj="$case_dir/project"; wt="$case_dir/wt"
+  [ -z "${4:-}" ] || turn_id=$id
   mkdir -p "$case_dir/claude-config"
   fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
   claude_screen_wrapper "$fakebin"
@@ -704,39 +710,58 @@ claude_folder_spawn() {  # <case-dir> <id> <screen-file>
   fm_test_spawn_brief "$home" "$id"
   FM_TEST_CLAUDE_CONFIG_DIR="$case_dir/claude-config" FM_FAKE_ENTER_LOG="$case_dir/enters" \
     FM_FAKE_SCREEN_FILE="$3" FM_CLAUDE_LAUNCH_POLLS=3 FM_CLAUDE_POLL_INTERVAL=0 \
+    FM_FAKE_TURN_ID="$turn_id" FM_FAKE_TURN_STATE="$home/state" FM_FAKE_TURN_ROOT="$ROOT" \
     fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off
 }
 
+# assert_folder_question_reported <case-dir> <id> <spawn-output> <rc> <why>
+assert_folder_question_reported() {
+  expect_code 1 "$4" "$5 must not report success: $3"
+  assert_contains "$3" "a person has to answer it" "$5: the refusal must say a person has to answer"
+  assert_not_contains "$3" "spawned $2" "$5: the launch reported success"
+  assert_grep 'blocked [key=claude-folder-question]' "$1/home/state/$2.status" \
+    "$5: the task status does not record the open question"
+  assert_present "$1/home/state/$2.meta" "$5: the task record was dropped while the worker waits"
+  [ -s "$1/fake/fakebin/.spawn-window" ] || fail "$5: the worker window was closed under the open question"
+  [ "$(grep -c . "$1/enters" 2>/dev/null || echo 0)" -le 1 ] \
+    || fail "$5: an Enter beyond the launch line reached the folder question: $(cat "$1/enters")"
+}
+
 test_claude_folder_question_is_reported_not_answered() {
-  local case_dir out rc rule screen
+  local case_dir out rc rule capture
   rule='────────────────────────────────'
+  capture="$ROOT/tests/fixtures/claude-2.1.354-folder-question/folder-question.ansi"
+
   case_dir="$TMP_ROOT/folder-question"
   mkdir -p "$case_dir"
-  printf '%s\n' 'Adding a new directory' '' '  /somewhere/state/operational-inbox' '' \
-    '  1. Yes, add it' '  2. No, start without it' '❯ 3. No, exit' '' \
-    'Enter to confirm · Esc to cancel' > "$case_dir/screen"
-  out=$(claude_folder_spawn "$case_dir" folderq "$case_dir/screen"); rc=$?
-  expect_code 1 "$rc" "a launch parked on the folder question must not report success: $out"
-  assert_contains "$out" "a person has to answer it" "the refusal must say a person has to answer"
-  assert_not_contains "$out" "spawned folderq" "the launch reported success"
-  assert_grep 'blocked [key=claude-folder-question]' "$case_dir/home/state/folderq.status" \
-    "the task status does not record the open question"
-  assert_present "$case_dir/home/state/folderq.meta" "the task record was dropped while the worker waits"
-  [ -s "$case_dir/fake/fakebin/.spawn-window" ] || fail "the worker window was closed under the open question"
-  [ "$(grep -c . "$case_dir/enters" 2>/dev/null || echo 0)" -le 1 ] \
-    || fail "an Enter beyond the launch line reached the folder question: $(cat "$case_dir/enters")"
+  out=$(claude_folder_spawn "$case_dir" folderq "$capture"); rc=$?
+  assert_folder_question_reported "$case_dir" folderq "$out" "$rc" "a launch parked on the captured question"
 
-  # An idle Claude composer, even under a transcript quoting the question, is
-  # a launch past it.
-  case_dir="$TMP_ROOT/folder-question-past"
+  # The question's heading above a live composer is not proof the launch got
+  # past it: only the brief turn starting is.
+  case_dir="$TMP_ROOT/folder-question-quoted"
   mkdir -p "$case_dir"
-  { cat "$TMP_ROOT/folder-question/screen"; printf '%s\n' '' "$rule" '❯ ' "$rule" '  ? for shortcuts'; } \
-    > "$case_dir/screen"
+  { cat "$capture"; printf '\n%s\n' '' "$rule" '❯ ' "$rule" '  ? for shortcuts'; } > "$case_dir/screen"
+  out=$(claude_folder_spawn "$case_dir" folderqq "$case_dir/screen"); rc=$?
+  assert_folder_question_reported "$case_dir" folderqq "$out" "$rc" "a composer under the question's heading"
+
+  case_dir="$TMP_ROOT/folder-question-turn"
+  mkdir -p "$case_dir"
+  cp "$TMP_ROOT/folder-question-quoted/screen" "$case_dir/screen"
+  out=$(claude_folder_spawn "$case_dir" folderturn "$case_dir/screen" turn-starts); rc=$?
+  expect_code 0 "$rc" "a started brief turn is a launch past the question: $out"
+  assert_contains "$out" "spawned folderturn" "the launch whose turn started did not report success"
+  assert_no_grep 'claude-folder-question' "$case_dir/home/state/folderturn.status" \
+    "a launch whose turn started recorded the question as open"
+
+  case_dir="$TMP_ROOT/folder-question-none"
+  mkdir -p "$case_dir"
+  printf '%s\n' "$rule" '❯ ' "$rule" '  ? for shortcuts' > "$case_dir/screen"
   out=$(claude_folder_spawn "$case_dir" folderok "$case_dir/screen"); rc=$?
-  expect_code 0 "$rc" "a Claude composer on screen is a launch past the question: $out"
+  expect_code 0 "$rc" "an idle Claude composer with no question is a launch past it: $out"
   assert_contains "$out" "spawned folderok" "the launch did not report success"
   assert_no_grep 'claude-folder-question' "$case_dir/home/state/folderok.status" \
-    "a launch past the question recorded it as open"
+    "a launch with no question recorded it as open"
   pass "fm-spawn.sh: Claude's added-folder question is reported for a person, never answered"
 }
 

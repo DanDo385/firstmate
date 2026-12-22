@@ -2026,6 +2026,64 @@ test_claude_folder_question_is_a_blocking_dialog() {
   pass "the Claude added-folder trust question is a blocking dialog; quoted text is not"
 }
 
+# The real Claude Code 2.1.354 question, captured live on macOS (home folder
+# renamed): "No, exit" comes first and is selected, "Yes, add it" follows it,
+# and the key hint is lowercase.
+CLAUDE_FOLDER_CAPTURE="$ROOT/tests/fixtures/claude-2.1.354-folder-question/folder-question.ansi"
+
+# The same plain screen as a narrower pane draws it: rules shrink to <width>
+# and every longer text row wraps at a space, as Claude's renderer wraps it.
+claude_folder_capture_at_width() {  # <width>
+  fm_composer_strip_ansi < "$CLAUDE_FOLDER_CAPTURE" | tr -d '\r' | LC_ALL=C awk -v w="$1" '
+    /^─/ { s = ""; for (i = 0; i < w; i++) s = s "─"; print s; next }
+    length($0) <= w { print; next }
+    {
+      n = split(substr($0, 2), words, " "); line = ""
+      for (i = 1; i <= n; i++) {
+        if (line != "" && length(line) + 1 + length(words[i]) > w - 1) { print " " line; line = "" }
+        line = (line == "" ? words[i] : line " " words[i])
+      }
+      if (line != "") print " " line
+    }'
+}
+
+test_claude_folder_question_real_capture_is_a_blocking_dialog() {
+  local styled plain narrow out rule
+  styled=$(<"$CLAUDE_FOLDER_CAPTURE")
+  out=$(fm_composer_blocking_dialog "$styled") \
+    || fail "the captured Claude 2.1.354 folder question must be a blocking dialog"
+  [ "$out" = 'Claude added-folder trust question' ] || fail "wrong dialog name for the capture: '$out'"
+  plain=$(fm_composer_strip_ansi < "$CLAUDE_FOLDER_CAPTURE")
+  out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$plain" | sed '$d')") \
+    || fail "the capture ending on its option list must still be a blocking dialog"
+  out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$plain" | sed -e 's/❯ No, exit/  No, exit/' \
+    -e 's/^   Yes, add it/ ❯ Yes, add it/')") \
+    || fail "the capture with the cursor moved to 'Yes, add it' must still be a blocking dialog"
+
+  narrow=$(claude_folder_capture_at_width 60)
+  [ "$(printf '%s\n' "$narrow" | grep -c .)" -gt "$(printf '%s\n' "$plain" | grep -c .)" ] \
+    || fail "the 60-column screen did not wrap any row, so it proves nothing"
+  out=$(fm_composer_blocking_dialog "$narrow") \
+    || fail "the folder question wrapped in a 60-column pane must be a blocking dialog"
+  [ "$out" = 'Claude added-folder trust question' ] || fail "wrong dialog name at 60 columns: '$out'"
+
+  # The captured question quoted above a live Claude composer, wide and narrow.
+  for screen in "$plain" "$narrow"; do
+    rule='────────────────────────────────'
+    fm_composer_blocking_dialog "$(printf '%s\n' "$screen" '' "$rule" "❯ $NBSP" "$rule" '  ? for shortcuts')" >/dev/null \
+      && fail "the captured question quoted above a live composer must not be a dialog"
+    fm_composer_blocking_dialog "$(printf '%s\n' "$screen" '⏺ Reading the brief.')" >/dev/null \
+      && fail "the captured question followed by transcript output must not be a dialog"
+  done
+
+  fm_composer_dialog_sink_prepare || fail "the dialog sink could not be prepared"
+  fm_composer_classify_screen "$CAPS_STYLED" "$styled" '' $'claude\tblocked' >/dev/null
+  [ "$(fm_composer_blocking_dialog_noted)" = 'Claude added-folder trust question' ] \
+    || fail "a composer read of the capture must note the folder question for its callers"
+  fm_composer_dialog_sink_release
+  pass "the captured Claude 2.1.354 folder question is a blocking dialog, wide and wrapped; quoted text is not"
+}
+
 test_dialog_classification_without_a_sink() {
   local screen out before after
   screen=$(exit_picker_screen)
@@ -2131,6 +2189,7 @@ test_codex_hook_screens_hide_the_composer
 test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_classification_without_a_sink
 test_claude_folder_question_is_a_blocking_dialog
+test_claude_folder_question_real_capture_is_a_blocking_dialog
 test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive

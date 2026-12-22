@@ -6218,17 +6218,22 @@ agy_spawn_fail() {  # <detail>
 }
 
 # Claude's added-folder question. Claude Code 2.1.354 asks once per --add-dir
-# folder that no trusted folder covers ("Adding a new directory"), with "No,
-# exit" preselected, on launch and on every relaunch (observed live on macOS,
-# 2026-12-22, with this home outside any trusted folder). The 2.1.354 binary
-# says no such dialog appears for a folder under one already trusted, so a
-# home inside a trusted folder is not expected to see it (static read of the
-# binary; not launched). Firstmate never answers a trust question and never
-# widens trust, so the launch only has to notice it: polls end once the brief
-# turn has started (Claude's UserPromptSubmit hook advanced the busy record)
-# or a Claude composer is on screen with no dialog over it, and the shared
-# dialog recognizer (bin/fm-composer-lib.sh) names the question. A launch that
-# shows neither within the window keeps today's unconfirmed success.
+# folder it does not already trust ("Adding a new directory"), with "No, exit"
+# preselected, on launch and on every relaunch (captured live on macOS,
+# 2026-12-22). Trust follows Git repositories: a folder inside a repository is
+# asked about until that repository is trusted, even below a trusted folder,
+# so the code root's .agents/skills is asked about unless the code root's own
+# repository is trusted (docs/configuration.md). Firstmate never answers a
+# trust question and never widens trust, so the launch only has to notice it.
+# Polls end in success once the brief turn has started (Claude's
+# UserPromptSubmit hook advanced the busy record) or a Claude composer is on
+# screen with no dialog over it and no question heading anywhere on screen;
+# a heading above a composer may be the live question drawn in a way the
+# recognizer does not know, so only the started turn ends that wait. The
+# shared dialog recognizer (bin/fm-composer-lib.sh) names the question. A
+# question named, or a heading still on screen when the window closes, is
+# reported for a person; a launch that shows none of these keeps today's
+# unconfirmed success.
 claude_turn_started() {
   local rec
   rec=$(fm_busy_record_read "$STATE_REAL" "$ID" 2>/dev/null) || return 1
@@ -6237,7 +6242,7 @@ claude_turn_started() {
 }
 
 claude_wait_past_folder_question() {
-  local i=0 max=${FM_CLAUDE_LAUNCH_POLLS:-30} interval=${FM_CLAUDE_POLL_INTERVAL:-0.5} pane dialog state
+  local i=0 max=${FM_CLAUDE_LAUNCH_POLLS:-30} interval=${FM_CLAUDE_POLL_INTERVAL:-0.5} pane dialog state heading=
   while [ "$i" -lt "$max" ]; do
     claude_turn_started && return 0
     pane=$(fm_backend_visible_capture "$BACKEND" "$T" "$W" 2>/dev/null || true)
@@ -6246,14 +6251,18 @@ claude_wait_past_folder_question() {
       claude_turn_started && return 0
       return 1
     fi
-    if [ -z "$dialog" ]; then
+    heading=
+    if fm_composer_claude_folder_heading_shown "$(printf '%s\n' "$pane" | fm_composer_strip_ansi)"; then
+      heading=1
+    elif [ -z "$dialog" ]; then
       state=$(fm_backend_composer_state "$BACKEND" "$T" "$W" 2>/dev/null) || state=
       case "$state" in empty | pending) return 0 ;; esac
     fi
     i=$((i + 1))
     [ "$i" -ge "$max" ] || sleep "$interval"
   done
-  return 0
+  [ -n "$heading" ] || return 0
+  claude_turn_started
 }
 
 # polytoken's launch-then-confirm gate, in the same shape as agy's: the brief
@@ -8792,8 +8801,8 @@ fi
 # only a person can let it continue, so the record and window stay for them.
 if [ "$HARNESS" = claude ] && [ "$RAW_LAUNCH" -eq 0 ] && [ "$BACKEND" != t3code ] &&
   ! claude_wait_past_folder_question; then
-  printf '%s\n' "$(status_stamp_line "blocked [key=claude-folder-question]: Claude is asking whether to add a folder it does not trust; a person has to answer it in window $T")" >>"$STATE/$ID.status"
-  echo "error: Claude in window $T is asking whether to add a folder it was given that no trusted folder covers, with 'No, exit' preselected. Firstmate never answers a trust question, so a person has to answer it in that window; the task record is kept and the worker reads its brief once the question is answered" >&2
+  printf '%s\n' "$(status_stamp_line "blocked [key=claude-folder-question]: Claude shows its question about adding a folder it does not trust and its brief has not started; a person has to answer it in window $T")" >>"$STATE/$ID.status"
+  echo "error: Claude in window $T shows its question about adding a folder it was given that it does not trust yet, with 'No, exit' preselected, and its brief has not started. Firstmate never answers a trust question, so a person has to answer it in that window; the task record is kept and the worker reads its brief once the question is answered" >&2
   exit 1
 fi
 

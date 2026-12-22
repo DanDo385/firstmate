@@ -2296,13 +2296,23 @@ fm_composer_selected_claude_input() {  # <plain-screen>
   printf '%s\n' "$1" | sed -n "$((open + 2)),${close}p"
 }
 
+# fm_composer_claude_folder_heading_shown: the plain screen carries a heading
+# of Claude's added-folder trust question anywhere, as the live question or as
+# quoted text. A launch must not read a composer as proof it got past the
+# question while this holds (bin/fm-spawn.sh claude_wait_past_folder_question).
+fm_composer_claude_folder_heading_shown() {  # <plain-screen>
+  case "$1" in
+    *'Adding a new directory'*|*'Add and trust this folder?'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Skip the extra scan on ordinary panes without starting a subshell.
 _fm_composer_dialog_candidate() {  # <plain-screen>
   case "$1" in
     *'Background work is running'*|*'Hooks need review'*|*'Lifecycle hooks from config and'*|*'t trust · esc back'*) return 0 ;;
-    *'Adding a new directory'*|*'Add and trust this folder?'*) return 0 ;;
-    *) return 1 ;;
   esac
+  fm_composer_claude_folder_heading_shown "$1"
 }
 
 # A dialog must have its own ordered rows and end at its footer. A diff,
@@ -2336,17 +2346,29 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
     event == 1 && /^[ \t]*› \[!\][ \t]+[0-9]+[ \t]+/ { event = 2 }
     event == 2 && /^[ \t]*Trust[ \t]+.*review required[ \t\r]*$/ { event = 3 }
 
-    # Claude Code 2.1.354 asks once per --add-dir folder that no trusted
-    # folder covers, with the cursor on "No, exit" (observed live on macOS,
-    # 2026-12-22). Its heading is "Adding a new directory"; the binary also
-    # carries "Add and trust this folder?" for the same question, so either
-    # heading counts. The "No, exit" option row must follow the heading and
-    # the screen must end in that option list or its key hint, so the same
-    # words quoted in a transcript above a live composer are not the dialog.
-    /Adding a new directory|Add and trust this folder\?/ { folder = 1; folder_exit = 0 }
-    folder && /^[ \t]*(❯[ \t]*)?([0-9]+\.[ \t]*)?No, exit[ \t\r]*$/ { folder_exit = NR }
+    # Claude Code 2.1.354 asks once per --add-dir folder it does not already
+    # trust (captured live on macOS, 2026-12-22, in
+    # tests/fixtures/claude-2.1.354-folder-question): the heading row
+    # "Adding a new directory:", the folder and its explanation, then the
+    # option rows "No, exit" (selected) and "Yes, add it", then the hint
+    # "enter to confirm · esc to exit". The binary also carries "Add and trust
+    # this folder?" and "No, start without it" for the same question, so those
+    # count too, and the hint matches in either case. After the "No, exit" row every
+    # non-blank row must be one of its options or the hint, which ends the
+    # screen; the same words quoted above a live composer or followed by any
+    # other output are not the dialog. Long explanation rows sit above the
+    # option list, so a narrow pane wrapping them changes nothing here.
+    /^[ \t]*(Adding a new directory:?|Add and trust this folder\?)[ \t\r]*$/ {
+      folder = 1; folder_exit = 0; folder_tail = 0; folder_hint = 0
+    }
+    folder_exit && /[^ \t\r]/ {
+      if (!folder_hint && $0 ~ /^[ \t]*(❯[ \t]*)?([0-9]+\.[ \t]*)?(No, exit|Yes, add it|No, start without it)[ \t\r]*$/) {}
+      else if (!folder_hint && tolower($0) ~ /^[ \t]*enter to confirm · esc to [a-z ]+[ \t\r]*$/) folder_hint = 1
+      else folder_tail = 0
+    }
+    folder && !folder_exit && /^[ \t]*(❯[ \t]*)?([0-9]+\.[ \t]*)?No, exit[ \t\r]*$/ { folder_exit = 1; folder_tail = 1 }
 
-    /[^ \t\r]/ { last = $0; last_nr = NR }
+    /[^ \t\r]/ { last = $0 }
     END {
       if (claude_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/)
         printf "%s", "Claude background-task exit picker"
@@ -2355,7 +2377,7 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
       else if ((browser == 4 && last ~ /^[ \t]*(t trust all · enter review|enter details) · esc close[ \t\r]*$/) ||
                (event == 3 && last ~ /^[ \t]*t trust · esc back[ \t\r]*$/))
         printf "%s", "Codex hook browser"
-      else if (folder_exit && (last_nr == folder_exit || last ~ /^[ \t]*(Enter to confirm|Esc to )/))
+      else if (folder_exit && folder_tail)
         printf "%s", "Claude added-folder trust question"
       else exit 1
     }

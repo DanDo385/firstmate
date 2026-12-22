@@ -2002,7 +2002,10 @@ The environment prefix, session settings, model, effort flags, and the task-chan
 Every Firstmate-built Claude command line, in both modes, also passes `--add-dir` for exactly this task's Firstmate channel directories, resolved to real paths: a secondmate gets the parent home's `state/<id>.inbox` it reads its steers from; a ship or scout worker gets this home's `state/operational-inbox` (its launch record), `state/<id>.inbox` (its steers), `data/<id>` (its brief and report), and the code root's `.agents/skills`.
 The grant exists because Claude Code path-checks the Read/Glob/Grep file tools against cwd plus `--add-dir`, and since 2.1.257 the first outside read in `auto` mode parks the pane on a one-time interactive question, while a "Block" answer there writes `permissions.blockReadsOutsideWorkingDirectories` into user settings and then refuses the same reads under bypass too.
 It never covers the whole `state/` or anything wider.
-Claude Code 2.1.354 asks "Adding a new directory" for each such folder that no trusted folder covers, with "No, exit" preselected, on every launch and relaunch; a home inside a folder Claude already trusts is not expected to see it.
+Claude Code 2.1.354 asks "Adding a new directory" for each such folder it does not already trust, with "No, exit" preselected, on every launch and relaunch.
+Trust follows Git repositories: a folder inside a repository is asked about until that repository itself is trusted, even when a folder above it is trusted.
+With the user's home folder trusted, a Firstmate home outside any repository was not asked about, but the code root's `.agents/skills` was, because the code root is a separate repository that was not trusted.
+A home inside a Git repository, such as the code root itself, is likewise asked about until that repository is trusted.
 Firstmate never answers that question or widens trust: the launch records the task as blocked and reports that a person has to answer it in the worker's window, keeping the task record.
 
 Any other value or an unreadable file refuses every spawn from that home, whichever harness it would launch.
