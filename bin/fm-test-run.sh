@@ -403,7 +403,8 @@ family_for_basename() {
     fm-herdr-submit-confirm-live-e2e.test.sh|\
     fm-backend-rex-composer-live-e2e.test.sh|\
     fm-watch-wedge-cap-live.test.sh|fm-read-repetition-live.test.sh|\
-    fm-claude-tool-exclude-live.test.sh|fm-opencode-worker-permission-live.test.sh)
+    fm-claude-tool-exclude-live.test.sh|fm-opencode-worker-permission-live.test.sh|\
+    fm-omp-worker-permission-live.test.sh)
       printf '%s\n' live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
@@ -1457,6 +1458,11 @@ families_for_changed_path() {
       ;;
     tests/fixtures/fm-openai-script-stub.py|tests/fixtures/fm-mcp-one-tool.py)
       printf '%s\n' __script__:fm-opencode-worker-permission-live.test.sh
+      printf '%s\n' __script__:fm-omp-worker-permission-live.test.sh
+      ;;
+    .omp/fm-worker-guard.ts)
+      printf '%s\n' __script__:fm-omp-harness.test.sh
+      printf '%s\n' __script__:fm-omp-worker-permission-live.test.sh
       ;;
     .pi/extensions/fm-branch-supervision.ts|.pi/extensions/lib/fm-async-exec.ts|\
     .pi/extensions/lib/fm-branch-dispatch.ts|.pi/extensions/lib/fm-native-contract.ts)

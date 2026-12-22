@@ -302,6 +302,108 @@ test_spawn_permission_mode_ask_drops_auto_approve() {
   pass "fm-spawn: config/omp-permission-mode=ask drops --auto-approve and unknown values refuse"
 }
 
+# config/omp-permission-mode=worker: approval mode write, the task's own deny-
+# first shell rules and channel commands in a per-task settings file, URL
+# reading, web search and the browser off, a fixed tool list, no MCP server,
+# the task's channel directories, and the guard extension; the launch brief
+# tells only this worker to use the one-command channel. The live proof is
+# tests/fm-omp-worker-permission-live.test.sh.
+test_spawn_permission_mode_worker_scopes_the_launch() {
+  local rec id=omp-perm-worker-q11 out status launch state settings brief status_cmd roots
+  rec=$(make_spawn_case perm-worker omp "$id")
+  read_case_record "$rec"
+  printf 'worker\n' > "$HOME_DIR/config/omp-permission-mode"
+  out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp --model openai-codex/gpt-6-astra)
+  status=$?
+  expect_code 0 "$status" "omp worker spawn should succeed: $out"
+  state="$HOME_DIR/state"
+  launch=$(cat "$LAUNCH_LOG")
+  roots=$(jq -cn --arg s "$state" --arg d "$HOME_DIR/data/$id" --arg k "$ROOT/.agents/skills" '[$s, $d, $k]')
+  assert_contains "$launch" "OMP_SKIP_SETUP=1 FM_OMP_WORKER_ROOTS='$roots' '$FAKEBIN_DIR/omp'" \
+    "the omp worker launch must hand the guard this task's directories"
+  assert_contains "$launch" "--config '$ROOT/.omp/fm-worker-overlay.yml' '--approval-mode' 'write' '--config' '$state/$id.omp-worker.yml' '--tools' 'read,edit,write,bash,grep,glob,todo,wait' '--only-mcp' 'fm-worker-no-mcp' '--add-dir' '$state' '--add-dir' '$HOME_DIR/data/$id' '--add-dir' '$ROOT/.agents/skills' '-e' '$ROOT/.omp/fm-worker-guard.ts' --cwd '$WT_DIR'" \
+    "the omp worker launch lost its approval mode, settings, tool list, MCP switch, task directories or guard"
+  assert_not_contains "$launch" "--auto-approve" "the omp worker launch must not auto-approve"
+  settings="$state/$id.omp-worker.yml"
+  jq -e . "$settings" >/dev/null || fail "the omp worker settings must parse (JSON is valid YAML): $(cat "$settings")"
+  jq -e '.bash.allowCompoundCommands == false and .fetch.enabled == false and .web_search.enabled == false
+    and .browser.enabled == false and .tools.restrictedFolders == []' "$settings" >/dev/null \
+    || fail "the omp worker settings must turn compound matching, URL reading, web search, the browser and restricted folders off: $(cat "$settings")"
+  jq -e '.bash.patterns | (last == {match: "*", approval: "deny"}) and (map(.approval) | index("prompt") == null)
+    and (.[0].approval == "deny") and ([.[] | select(.match == "*>*")] == [{match: "*>*", approval: "deny"}])' "$settings" >/dev/null \
+    || fail "the omp shell rules must start with denies, end in a deny of everything, deny redirects, and never prompt: $(cat "$settings")"
+  jq -e --arg wt "$WT_DIR" '.bash.patterns as $p
+    | ([$p[] | select(.match == "git -C " + $wt + " commit *") | .approval] == ["allow"])
+    and ([$p[] | select(.match | test("^(curl|wget|gh|ssh|rm|sudo|git push|git fetch)")) | select(.approval == "allow")] | length == 0)' "$settings" >/dev/null \
+    || fail "the omp shell rules must allow this task's Git and nothing that publishes, fetches or deletes: $(cat "$settings")"
+  brief="$HOME_DIR/data/$id/launch-brief.md"
+  grep -qx '# omp worker channel' "$brief" || fail "the omp worker launch brief must carry the one-command channel"
+  status_cmd=$(sed -n "s/^- Report status: \`\\(.*\\) '{state} \\[at=<epoch>\\]: {one short line}'\`\$/\\1/p" "$brief")
+  [ "$status_cmd" = "'$ROOT/bin/fm-worker-channel.sh' status '$HOME_DIR/config' '$state/$id.status'" ] \
+    || fail "the brief's status command must name this task's files, got '$status_cmd'"
+  jq -e --arg c "$status_cmd *" '[.bash.patterns[] | select(.match == $c) | .approval] == ["allow"]' "$settings" >/dev/null \
+    || fail "the shell rules must allow exactly the status command the brief prints"
+  grep -qxF -- "- List the inbox: \`'$ROOT/bin/fm-worker-channel.sh' inbox '$state/$id.inbox'\`" "$brief" \
+    || fail "the brief must print this task's inbox listing command"
+  jq -e --arg c "'$ROOT/bin/fm-worker-channel.sh' inbox '$state/$id.inbox'" --arg a "'$ROOT/bin/fm-worker-channel.sh' ack '$state/$id.inbox' *" \
+    '[.bash.patterns[] | select(.match == $c or .match == $a) | .approval] == ["allow", "allow"]' "$settings" >/dev/null \
+    || fail "the shell rules must allow the inbox listing and acknowledgement the brief prints"
+
+  rec=$(make_spawn_case perm-default omp omp-perm-default-q12)
+  read_case_record "$rec"
+  out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" omp-perm-default-q12 "$PROJ_DIR" --harness omp --model openai-codex/gpt-6-astra)
+  expect_code 0 $? "omp default spawn should succeed: $out"
+  assert_not_contains "$(cat "$HOME_DIR/data/omp-perm-default-q12/launch-brief.md")" "# omp worker channel" \
+    "only an omp worker under the worker mode is told to use the one-command channel"
+  assert_not_contains "$(cat "$LAUNCH_LOG")" "FM_OMP_WORKER_ROOTS" "the default omp launch must not carry the worker guard directories"
+  assert_absent "$HOME_DIR/state/omp-perm-default-q12.omp-worker.yml" "the default omp launch must not write worker settings"
+  pass "fm-spawn: config/omp-permission-mode=worker launches omp with the task-scoped, never-asking worker settings and channel"
+}
+
+# Under the worker mode omp offers only its fixed tool list and no MCP server,
+# so a non-empty config/crew-exclude-tools is honored unless an entry names a
+# kept tool; every other omp mode still refuses the list.
+test_spawn_omp_worker_mode_honors_the_exclusion_list() {
+  local rec id out status mode
+  id=omp-excl-worker-q13
+  rec=$(make_spawn_case excl-worker omp "$id")
+  read_case_record "$rec"
+  printf 'worker\n' > "$HOME_DIR/config/omp-permission-mode"
+  printf '%s\n' 'mcp__plugin_vercel_vercel' 'Artifact' 'SendMessage' > "$HOME_DIR/config/crew-exclude-tools"
+  out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp 2>&1)
+  status=$?
+  expect_code 0 "$status" "an omp worker spawn with Claude and MCP exclusions should launch: $out"
+  assert_contains "$out" "honored for omp because its worker mode offers only a fixed tool list and no MCP server" \
+    "the omp worker launch must say how the list is honored"
+  [ -s "$LAUNCH_LOG" ] || fail "the omp worker launch did not start"
+
+  id=omp-excl-kept-q14
+  rec=$(make_spawn_case excl-kept omp "$id")
+  read_case_record "$rec"
+  printf 'worker\n' > "$HOME_DIR/config/omp-permission-mode"
+  printf '%s\n' 'mcp__srv__writeTool' 'bash' > "$HOME_DIR/config/crew-exclude-tools"
+  out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp 2>&1)
+  status=$?
+  expect_code 1 "$status" "an exclusion naming a tool the omp worker keeps must refuse"
+  assert_contains "$out" "omp hides tools only under config/omp-permission-mode worker" "the refusal must explain the worker-mode condition"
+  [ ! -s "$LAUNCH_LOG" ] || fail "omp launched with an exclusion it cannot honor"
+  assert_absent "$HOME_DIR/state/$id.meta" "the omp exclusion refusal still wrote a task record"
+
+  for mode in absent ask; do
+    id=omp-excl-$mode-q15
+    rec=$(make_spawn_case "excl-$mode" omp "$id")
+    read_case_record "$rec"
+    [ "$mode" = absent ] || printf '%s\n' "$mode" > "$HOME_DIR/config/omp-permission-mode"
+    printf '%s\n' 'mcp__srv__writeTool' > "$HOME_DIR/config/crew-exclude-tools"
+    out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness omp 2>&1)
+    status=$?
+    expect_code 1 "$status" "omp with permission mode $mode must still refuse a non-empty exclusion list"
+    assert_contains "$out" "config/crew-exclude-tools" "the $mode refusal must name the config file"
+    [ ! -s "$LAUNCH_LOG" ] || fail "omp with permission mode $mode launched despite the exclusion list"
+  done
+  pass "fm-spawn: the omp worker mode honors a non-empty exclusion list and every other omp mode still refuses it"
+}
+
 test_spawn_model_validation_scoped_to_listed_providers() {
   local rec id out status
   rec=$(make_spawn_case model-refused omp omp-model-refused-q2)
@@ -369,6 +471,37 @@ test_secondmate_launch_relies_on_discovery() {
   assert_contains "$launch" "FM_SUPERVISION_MODEL=extension" "an omp secondmate must run the extension supervision model"
   assert_present "$world/home/state/sm.omp-ext.ts" "a secondmate must receive the per-task busy extension"
   pass "fm-spawn: a real omp secondmate launch loads only the busy -e and auto-discovers its primary extensions"
+}
+
+# The worker mode scopes ship and scout workers; an omp secondmate needs its
+# supervision commands, so the spawn refuses before any record exists.
+test_secondmate_refused_under_worker_mode() {
+  local world home fakebin launchlog out status
+  world="$TMP_ROOT/secondmate-worker"
+  home="$world/sm"
+  mkdir -p "$world/home/state" "$world/home/data" "$world/home/config" "$home/bin" "$home/data"
+  printf '# Firstmate\n' > "$home/AGENTS.md"
+  printf 'sm\n' > "$home/.fm-secondmate-home"
+  printf 'charter\n' > "$home/data/charter.md"
+  printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$home/.gitignore"
+  git -C "$home" init -q -b main
+  printf 'worker\n' > "$world/home/config/omp-permission-mode"
+  fakebin=$(make_spawn_fakebin "$world/fake" claude)
+  make_fake_omp "$fakebin"
+  launchlog="$world/launch.log"
+  : > "$launchlog"
+  out=$(PATH="$fakebin:$PATH" TMUX='fake,1,0' FM_BACKEND=tmux CLAUDECODE=1 \
+    FM_ROOT_OVERRIDE='' FM_HOME="$world/home" \
+    FM_STATE_OVERRIDE="$world/home/state" FM_DATA_OVERRIDE="$world/home/data" \
+    FM_PROJECTS_OVERRIDE="$world/home/projects" FM_CONFIG_OVERRIDE="$world/home/config" \
+    FM_SPAWN_NO_GUARD=1 FM_FAKE_LAUNCH_LOG="$launchlog" \
+    "$ROOT/bin/fm-spawn.sh" sm "$home" omp --secondmate 2>&1)
+  status=$?
+  expect_code 1 "$status" "an omp secondmate under the worker mode must refuse: $out"
+  assert_contains "$out" "config/omp-permission-mode worker scopes ship and scout workers only" "the refusal must name the file and its scope"
+  [ ! -s "$launchlog" ] || fail "an omp secondmate launched under the worker mode"
+  assert_absent "$world/home/state/sm.meta" "the secondmate refusal still wrote a task record"
+  pass "fm-spawn: config/omp-permission-mode=worker refuses an omp secondmate before any record exists"
 }
 
 test_secondmate_config_pinned_model_is_validated() {
@@ -562,6 +695,60 @@ test_busy_extension_lifecycle() {
   fm_busy_source_trusted omp pi-ext && fail "omp must not trust the Pi extension's records"
   fm_busy_source_trusted omp omp-ext || fail "omp must trust its own extension's records"
   pass "omp extension: agent_start busy, willContinue stays busy, plain agent_end idle, turn_end a notification"
+}
+
+# .omp/fm-worker-guard.ts over a fake omp extension API: every answerable
+# approval request is answered deny, and write and edit targets must resolve
+# inside the working directory or FM_OMP_WORKER_ROOTS after symlinks.
+drive_worker_guard() {  # <cwd> <roots-json> <case-json>
+  GUARD="$ROOT/.omp/fm-worker-guard.ts" CWD="$1" FM_OMP_WORKER_ROOTS="$2" CASE="$3" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+const mod = await import(pathToFileURL(process.env.GUARD).href);
+const handlers = {};
+mod.default({ on: (name, fn) => { handlers[name] = fn; } });
+const answers = [];
+const ctx = { cwd: process.env.CWD, resolveToolApproval: (id, answer) => { answers.push([id, answer]); return true; } };
+const c = JSON.parse(process.env.CASE);
+if (c.approval) {
+  await handlers["tool_approval_requested"]({ type: "tool_approval_requested", approvalId: "a1", answerable: c.answerable }, ctx);
+  console.log(JSON.stringify(answers));
+} else {
+  const r = await handlers["tool_call"]({ type: "tool_call", toolName: c.tool, input: c.input }, ctx);
+  console.log(r && r.block ? "block" : "pass");
+}
+EOF
+}
+
+test_worker_guard_extension_denies_prompts_and_scopes_writes() {
+  local base wt data out roots
+  base="$TMP_ROOT/worker-guard"
+  wt="$base/wt" data="$base/data"
+  mkdir -p "$wt/sub" "$data" "$base/outside"
+  ln -s "$base/outside" "$wt/escape"
+  roots=$(jq -cn --arg d "$data" '[$d]')
+  out=$(drive_worker_guard "$wt" "$roots" '{"approval": true, "answerable": true}')
+  [ "$out" = '[["a1","deny"]]' ] || fail "the guard must answer an answerable approval request with deny, got '$out'"
+  out=$(drive_worker_guard "$wt" "$roots" '{"approval": true, "answerable": false}')
+  [ "$out" = '[]' ] || fail "the guard must leave a request it cannot answer alone, got '$out'"
+  check_guard() {  # <expect> <case-json> <why>
+    local got
+    got=$(drive_worker_guard "$wt" "$roots" "$2")
+    [ "$got" = "$1" ] || fail "$3: expected $1, got '$got'"
+  }
+  check_guard pass '{"tool": "write", "input": {"path": "sub/new.txt", "content": "x"}}' "a write in the worktree"
+  check_guard pass "{\"tool\": \"write\", \"input\": {\"path\": \"$data/report.md\", \"content\": \"x\"}}" "a write in a task directory"
+  check_guard block "{\"tool\": \"write\", \"input\": {\"path\": \"$base/outside/x\", \"content\": \"x\"}}" "a write outside"
+  check_guard block '{"tool": "write", "input": {"path": "../outside/x", "content": "x"}}' "a relative write climbing out"
+  check_guard block '{"tool": "write", "input": {"path": "escape/x", "content": "x"}}' "a write through a symlink that leaves the worktree"
+  check_guard block '{"tool": "write", "input": {"path": "~/x", "content": "x"}}' "a write under the home directory"
+  check_guard block '{"tool": "write", "input": {"content": "x"}}' "a write naming no file"
+  check_guard pass '{"tool": "edit", "input": {"input": "@@:open sub/a.txt\n@@:find\na\n@@:rep\nb\n"}}' "an edit in the worktree"
+  check_guard block "{\"tool\": \"edit\", \"input\": {\"input\": \"@@:open sub/a.txt\\n@@:find\\na\\n@@:rep\\nb\\n@@:open $base/outside/b.txt\\n@@:find\\na\\n@@:rep\\nb\\n\"}}" "an edit whose second file is outside"
+  check_guard block '{"tool": "edit", "input": {"input": "@@:find\na\n"}}' "an edit naming no file"
+  check_guard pass '{"tool": "read", "input": {"path": "/etc/hosts"}}' "a tool the guard does not scope"
+  out=$(drive_worker_guard "$wt" '' "{\"tool\": \"write\", \"input\": {\"path\": \"$data/report.md\", \"content\": \"x\"}}")
+  [ "$out" = block ] || fail "without FM_OMP_WORKER_ROOTS only the working directory is writable, got '$out'"
+  pass "omp worker guard: answers every answerable prompt with deny and keeps write and edit inside the task directories"
 }
 
 # --- 4. Control, composer, supervision model -----------------------------------
@@ -1166,13 +1353,17 @@ test_bun_package_omp_identity_unit_shapes
 test_bun_package_omp_is_identified_and_owns_the_lock
 test_spawn_launch_line_and_worker_wiring
 test_spawn_permission_mode_ask_drops_auto_approve
+test_spawn_permission_mode_worker_scopes_the_launch
+test_spawn_omp_worker_mode_honors_the_exclusion_list
 test_spawn_model_validation_scoped_to_listed_providers
 test_secondmate_launch_relies_on_discovery
+test_secondmate_refused_under_worker_mode
 test_secondmate_config_pinned_model_is_validated
 test_secondmate_omp_profile_pin
 test_secondmate_omp_profile_absent_or_foreign_adds_nothing
 test_secondmate_omp_profile_malformed_refuses
 test_busy_extension_lifecycle
+test_worker_guard_extension_denies_prompts_and_scopes_writes
 test_control_composer_and_model_tables
 test_ownership_proof_is_omp_keyed
 test_turnend_guard_extension_compels_one_continuation

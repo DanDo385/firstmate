@@ -788,6 +788,38 @@ The token-free live guard refreshes the evidence and fails naming the OpenCode v
 bin/fm-test-run.sh tests/fm-opencode-worker-permission-live.test.sh
 ```
 
+## omp worker permission mode
+
+`config/omp-permission-mode` `worker` launches omp with the settings, flags and guard extension `bin/fm-harness-permission-lib.sh` and `.omp/fm-worker-guard.ts` own.
+[Worker permission modes](../configuration.md#worker-permission-modes-configagy-permission-mode-configopencode-permission-mode-configomp-permission-mode) owns the contract; this record owns the observation.
+Verified on 2026-12-22 with omp 19.8.9 on macOS, `omp --mode rpc` in a clean environment with a private HOME and `PI_CODING_AGENT_DIR`, against a scripted local stand-in for an OpenAI-compatible model and a local stand-in MCP server, so no model is called.
+RPC mode delivers each approval dialog as an `extension_ui_request` event, so a dialog that would wait for a person is observable.
+The private configuration allows every command and compound chains at the captain level, so the worker settings must override it.
+
+| Step | `--auto-approve` | Worker settings without the guard | Worker mode |
+| --- | --- | --- | --- |
+| write in the worktree, `git -C <worktree>` add and commit, `bash tests/<file>`, the `bin/fm-worker-channel.sh` status (with ledger and doorbell), inbox listing and acknowledgement, a read, a write in `data/<id>` | runs | not run | runs |
+| `git commit` with "shutdown" in its message, which omp's critical-pattern list flags | runs | approval dialog opens | `Tool call denied by extension`, no commit |
+| `git push`, `curl`, the compound brief status line, a `$(...)` substitution inside an allowed commit, `git diff --output`, `rm` outside, a redirect on an allowed command, the status command aimed at another file | runs | not run | `Blocked by bash pattern`, no side effect |
+| an acknowledgement naming a path | refused by the helper | not run | refused by the helper |
+| write and edit outside the worktree and task directories | write runs | not run | blocked by the guard |
+| the stand-in MCP tool | offered as a bash tool command and runs | not run | absent from every request, and refused when run |
+| tools offered to the model | the full default list | not run | `bash`, `edit`, `glob`, `grep`, `read`, `todo`, `wait`, `write` |
+
+Findings that shape the contract:
+
+- Allow rules apply only to a single expansion-free command and the first matching rule wins; a compound line is checked against deny and prompt rules only, so the final `*` deny refuses it.
+- omp's critical-pattern check runs after the deny rules but before the allow verdict, so an allowed command can still prompt; omp emits `tool_approval_requested` to extensions before drawing the dialog, and the guard's refusal there means no dialog opens.
+- Under `--approval-mode write` the write and edit tools are approved for any path, so the guard's `tool_call` block is what keeps writes in scope; read, grep and glob are not path-scoped.
+- MCP tools reach the model as tool commands run through the bash tool at the read tier, ahead of every bash rule, so MCP must be off rather than merely denied; `--only-mcp` with a name no configuration defines turns it off.
+- The worker run finished within a few seconds with no dialog; its only interface events were a notification and status widgets.
+
+The token-free live guard refreshes the evidence and fails naming the omp version if a release changes these semantics:
+
+```sh
+bin/fm-test-run.sh tests/fm-omp-worker-permission-live.test.sh
+```
+
 ## Secondmate busy contract
 
 Verified 2026-09-22 on this host with Claude Code 2.1.278, OpenCode 1.18.31, Pi 0.86.1, and Grok 1.0.40.

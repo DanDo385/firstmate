@@ -333,7 +333,11 @@
 #   refuses when it is absent. Every omp launch clears the foreign harness
 #   markers (omp publishes none of its own), sets the Firstmate-owned
 #   FM_OMP_HARNESS=omp detection marker, suppresses the first-run provider
-#   wizard with OMP_SKIP_SETUP=1, forces --auto-approve, pins the working
+#   wizard with OMP_SKIP_SETUP=1, forces --auto-approve (unless
+#   config/omp-permission-mode selects another approval posture; its ship and
+#   scout `worker` mode also writes state/<id>.omp-worker.yml and loads the
+#   tracked .omp/fm-worker-guard.ts, both owned by
+#   bin/fm-harness-permission-lib.sh), pins the working
 #   directory with --cwd, and passes the tracked worker posture overlay
 #   .omp/fm-worker-overlay.yml through --config. That overlay pins composer
 #   shape and composer predictions off, plan mode off, prewalk off, and the
@@ -615,6 +619,8 @@
 #                  auto-discovery cannot load it a second time; a secondmate names
 #                  this -e and still does not name its auto-discovered primary extensions)
 #     __OMPWORKERCFG__ absolute path to the tracked .omp/fm-worker-overlay.yml posture overlay
+#     __OMPWORKERENV__ `FM_OMP_WORKER_ROOTS='<json>' ` under the omp worker permission
+#                  mode (supplies its own trailing space, empty otherwise)
 #     __OPINPUT__   absolute path to the canonical operational-input encoder
 #     __BRIEFDOORBELL__ quoted printable doorbell naming the launch-brief record this
 #                  script published into the receiving home's operational inbox
@@ -3108,7 +3114,7 @@ launch_template() {
   # session_stop continuation. The busy extension is the exception: it lives
   # outside the home, so discovery never sees it, and -e is the only load.
   omp)
-    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPBIN____OMPPROFILE__ --config __OMPWORKERCFG__ __OMPAPPROVAL__ --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG__-e __OMPEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+    printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS FM_OMP_HARNESS=omp OMP_SKIP_SETUP=1 __OMPWORKERENV____OMPBIN____OMPPROFILE__ --config __OMPWORKERCFG__ __OMPAPPROVAL__ --cwd __WORKTREE__ __MODELFLAG____EFFORTFLAG__-e __OMPEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     ;;
   # agy (Antigravity CLI): --prompt-interactive "<brief>" starts the supervised
   # interactive session and auto-submits it, so the brief rides the launch
@@ -3495,11 +3501,15 @@ if [ "$HARNESS" = hermes ]; then
   fm_hermes_gateway_check "$HERMES_PROFILE_HOME" "${HERMES_PROFILE:-${HERMES_PROFILE_HOME##*/}}" || exit 1
 fi
 
-# The OpenCode worker map (bin/fm-harness-permission-lib.sh) scopes ship and
-# scout workers only; a secondmate under it would lose the supervision commands
-# it runs, so refuse before provisioning rather than launch a crippled agent.
+# The OpenCode and omp worker modes (bin/fm-harness-permission-lib.sh) scope
+# ship and scout workers only; a secondmate under one would lose the supervision
+# commands it runs, so refuse before provisioning rather than launch a crippled agent.
 if [ "$KIND" = secondmate ] && [ "$HARNESS" = opencode ] && [ "$OPENCODE_PERMISSION_MODE" = worker ]; then
   echo "error: config/opencode-permission-mode worker scopes ship and scout workers only; an OpenCode secondmate would lose the supervision commands it needs, so this launch is refused" >&2
+  exit 1
+fi
+if [ "$KIND" = secondmate ] && [ "$HARNESS" = omp ] && [ "$OMP_PERMISSION_MODE" = worker ]; then
+  echo "error: config/omp-permission-mode worker scopes ship and scout workers only; an omp secondmate would lose the supervision commands it needs, so this launch is refused" >&2
   exit 1
 fi
 
@@ -4637,6 +4647,9 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   {
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
+      if [ "$HARNESS" = omp ] && [ "$OMP_PERMISSION_MODE" = worker ]; then
+        fm_omp_worker_channel_note "$STATE" "$CONFIG" "$FM_ROOT" "$ID" && printf '\n'
+      fi &&
       cat "$SOURCE_BRIEF" &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
@@ -8176,9 +8189,35 @@ case "$LAUNCH" in
   LAUNCH=${LAUNCH//__OPENCODEPERM__/$OPENCODE_PERM}
   ;;
 esac
-OMP_APPROVAL='--auto-approve'
-[ "$OMP_PERMISSION_MODE" != ask ] || OMP_APPROVAL='--approval-mode always-ask-cached'
-LAUNCH=${LAUNCH//__OMPAPPROVAL__/$OMP_APPROVAL}
+case "$LAUNCH" in
+*__OMPAPPROVAL__*)
+  OMP_APPROVAL='--auto-approve'
+  OMP_WORKER_ENV=
+  case "$OMP_PERMISSION_MODE" in
+  ask) OMP_APPROVAL='--approval-mode always-ask-cached' ;;
+  worker)
+    # bin/fm-harness-permission-lib.sh owns the worker settings, flags and
+    # task directories; .omp/fm-worker-guard.ts reads the directories from
+    # FM_OMP_WORKER_ROOTS. The settings file is rewritten on every launch.
+    OMP_WORKER_ROOTS=$(fm_omp_worker_roots "$STATE" "$DATA/$ID" "$FM_ROOT/.agents/skills") &&
+      fm_omp_worker_settings "$STATE" "$CONFIG" "$WT" "$FM_ROOT" "$ID" >"$STATE/$ID.omp-worker.yml" &&
+      OMP_WORKER_ARGS=$(fm_omp_worker_launch_args "$STATE/$ID.omp-worker.yml" "$STATE" "$DATA/$ID" "$FM_ROOT/.agents/skills" "$FM_ROOT") || {
+      echo "error: could not build the omp worker settings for $ID's launch" >&2
+      exit 1
+    }
+    OMP_APPROVAL=
+    while IFS= read -r omp_arg; do
+      OMP_APPROVAL="$OMP_APPROVAL${OMP_APPROVAL:+ }$(shell_quote "$omp_arg")"
+    done <<EOF
+$OMP_WORKER_ARGS
+EOF
+    OMP_WORKER_ENV="FM_OMP_WORKER_ROOTS=$(shell_quote "$OMP_WORKER_ROOTS") "
+    ;;
+  esac
+  LAUNCH=${LAUNCH//__OMPAPPROVAL__/$OMP_APPROVAL}
+  LAUNCH=${LAUNCH//__OMPWORKERENV__/$OMP_WORKER_ENV}
+  ;;
+esac
 # abacusai takes the same task-channel grants through its own --add-dir.
 case "$LAUNCH" in
 *__ABACUSADDDIRS__*)
