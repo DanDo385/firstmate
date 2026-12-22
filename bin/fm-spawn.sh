@@ -537,8 +537,8 @@
 # Worker tool exclusions:
 #   docs/configuration.md "Worker tool exclusions" owns config/crew-exclude-tools
 #   and its operator contract. Resolve it with bin/fm-exclude-tools-lib.sh
-#   before provisioning; __PIEXCLUDE__ and __CLAUDEEXCLUDE__ below own the Pi and
-#   Claude launch substitutions.
+#   before provisioning; __PIEXCLUDE__, __CLAUDEEXCLUDE__, and __CODEXEXCLUDE__
+#   below own the Pi, Claude, and Codex launch substitutions.
 # Worker account pin (config/claude-account, config/pi-account):
 #   Opt-in. docs/configuration.md's "Worker account pin" section owns unpinned
 #   account selection. A present file pins every supported launch of
@@ -599,6 +599,11 @@
 #                  Code drops a disallowed tool's schema from every request, and
 #                  a later flag always follows so the variadic option cannot
 #                  swallow the launch prompt.
+#     __CODEXEXCLUDE__ optional flags from bin/fm-exclude-tools-lib.sh's
+#                  fm_exclude_tools_codex_flags on a Codex ship or scout launch
+#                  with a non-empty config/crew-exclude-tools: they switch off
+#                  plugins, apps, and every configured MCP server, proven by
+#                  Codex's own listings first (leading space, empty otherwise)
 #     __PIRESUME__ optional relaunch-only `--session <reference>` that keeps a
 #                  Pi replacement on the session the endpoint's runtime already
 #                  reports (relaunch_resume_args below owns it; it supplies its
@@ -3085,7 +3090,7 @@ launch_template() {
     if [ "$kind" = secondmate ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks__CODEXEXCLUDE__ -c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
   opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":__OPENCODEPERM____EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
@@ -3514,9 +3519,12 @@ if [ "$KIND" = secondmate ] && [ "$HARNESS" = omp ] && [ "$OMP_PERMISSION_MODE" 
 fi
 
 # config/crew-exclude-tools (header above): refuse before worker provisioning
-# if this launch cannot honor the list. Secondmate agents are not covered.
+# if this launch cannot honor the list. Secondmate agents are not covered, and
+# a Codex launch is checked after account selection below, because its proof
+# must read the CODEX_HOME the worker will run under.
 EXCLUDE_TOOLS=
-if [ "$KIND" != secondmate ]; then
+CODEX_EXCLUDE=
+if [ "$KIND" != secondmate ] && { [ "$HARNESS" != codex ] || [ "$RAW_LAUNCH" = 1 ]; }; then
   EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG" "${WT:-${PROJ:-.}}") || exit 1
 fi
 
@@ -3732,6 +3740,16 @@ if [ "$BACKEND" = t3code ]; then
   if [ -n "$WORKER_ACCOUNT" ]; then
     echo "error: backend=t3code cannot apply the $HARNESS worker account pin because T3's provider instance owns the account; select that instance in config/t3code-instances instead" >&2
     exit 1
+  fi
+fi
+if [ "$KIND" != secondmate ] && [ "$HARNESS" = codex ] && [ "$RAW_LAUNCH" != 1 ]; then
+  EXCLUDE_TOOLS=$(fm_exclude_tools_names "$CONFIG") || exit 1
+  if [ -n "$EXCLUDE_TOOLS" ]; then
+    # A declared account with no root launches with CODEX_HOME unset, which is
+    # Codex's default ~/.codex; prove against that same store.
+    codex_exclude_home=$WORKER_ACCOUNT_ROOT
+    [ -z "$WORKER_ACCOUNT" ] || [ -n "$codex_exclude_home" ] || codex_exclude_home=$HOME/.codex
+    CODEX_EXCLUDE=$(fm_exclude_tools_codex_flags "$EXCLUDE_TOOLS" "$CONFIG" "${WT:-${PROJ:-.}}" "$codex_exclude_home") || exit 1
   fi
 fi
 if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ]; then
@@ -8036,6 +8054,7 @@ case "$LAUNCH" in
   ;;
 esac
 LAUNCH=${LAUNCH//__CODEXAPPROVALFLAG__/$CODEX_APPROVAL_FLAG}
+LAUNCH=${LAUNCH//__CODEXEXCLUDE__/$CODEX_EXCLUDE}
 if [ "$KEEP_AI_TRAILERS" = 1 ]; then
   LAUNCH=${LAUNCH//__CLAUDEATTRIBUTION__/}
 else

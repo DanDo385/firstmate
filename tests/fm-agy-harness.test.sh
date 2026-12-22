@@ -913,16 +913,19 @@ test_agy_exclude_tools_honored_only_without_servers_or_plugins() {
     [ ! -s "$CASE_DIR/launch.log" ] || fail "agy launched with a $variant present and a non-empty exclusion list"
     [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the $variant refusal still wrote a task record"
   done
-  # An entry that could name an agy built-in (lowercase snake_case) refuses.
-  id="agy-excl-builtin-z9-$$"
-  rec=$(make_agy_spawn_case excl-builtin "$id")
-  read_agy_spawn_record "$rec"
-  printf 'mcp__plugin_github_github\nrun_command\n' > "$HOME_DIR/config/crew-exclude-tools"
-  out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low 2>&1)
-  rc=$?
-  expect_code 1 "$rc" "agy spawn must refuse a list entry that could name an agy built-in"
-  assert_contains "$out" "an entry could name an agy tool" "the built-in refusal must say why"
-  [ ! -s "$CASE_DIR/launch.log" ] || fail "agy launched with a list entry that could name its own tool"
+  # An entry that could name an agy built-in (lowercase snake_case) refuses,
+  # including a plain lowercase word, which a locale-collated [A-Z] would pass.
+  for variant in run_command browser; do
+    id="agy-excl-builtin-$variant-z9-$$"
+    rec=$(make_agy_spawn_case "excl-builtin-$variant" "$id")
+    read_agy_spawn_record "$rec"
+    printf 'mcp__plugin_github_github\n%s\n' "$variant" > "$HOME_DIR/config/crew-exclude-tools"
+    out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" --model gemini-3.8-flash-low 2>&1)
+    rc=$?
+    expect_code 1 "$rc" "agy spawn must refuse the list entry $variant, which could name an agy built-in"
+    assert_contains "$out" "an entry could name an agy tool" "the built-in refusal must say why"
+    [ ! -s "$CASE_DIR/launch.log" ] || fail "agy launched with a list entry that could name its own tool"
+  done
   pass "fm-spawn: agy honors config/crew-exclude-tools only when it loads no MCP server and no plugin"
 }
 

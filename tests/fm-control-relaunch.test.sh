@@ -1529,6 +1529,46 @@ test_claude_exclude_tools_follow_the_relaunch() {
   pass "fm-control relaunch: a Claude replacement keeps the home's tool exclusions"
 }
 
+test_codex_exclude_tools_follow_the_relaunch() {
+  local dir out rc id=rl-codex-excl log
+  dir=$(new_case codex-exclude "$id")
+  add_ship_task "$dir" "$id" codex
+  printf codex > "$dir/fake/command"
+  printf codex > "$dir/fake/becomes"
+  cp "$ROOT/tests/fixtures/fm-fake-codex-listings.sh" "$dir/fakebin/codex"
+  chmod +x "$dir/fakebin/codex"
+  log=$dir/codex.log
+  mkdir -p "$dir/home/config"
+  printf '%s\n' 'mcp__plugin_github_github' 'SendMessage' > "$dir/home/config/crew-exclude-tools"
+  printf 'approve-for-me\n' > "$dir/home/config/codex-approval-mode"
+  out=$(FM_FAKE_CODEX_LOG="$log" run_control "$dir" "$id" relaunch --note "keep exclusions"); rc=$?
+  expect_code 0 "$rc" "a Codex relaunch with a provable exclusion list should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" "--disable hooks '--disable' 'plugins' '--disable' 'apps' '--disable' 'skill_mcp_dependency_install' '-c' 'mcp_servers.node_repl.enabled=false' '-c' 'mcp_servers.play-wright.enabled=false' -c " \
+    "the relaunched Codex worker must keep its servers, plugins, and apps switched off"
+  assert_not_contains "$(cat "$log")" FORBIDDEN "the relaunch proof must run only codex's listing commands"
+  : > "$dir/fake/literal"
+  printf codex > "$dir/fake/command"
+  out=$(FM_FAKE_CODEX_CASE=plugin FM_FAKE_CODEX_LOG="$log" run_control "$dir" "$id" relaunch --note "plugin appeared"); rc=$?
+  expect_code 1 "$rc" "a Codex relaunch must refuse when a plugin stays listed"
+  assert_contains "$out" "still listed a plugin" "the refusal must say what remains"
+  [ "$(cat "$dir/fake/command")" = codex ] || fail "an unprovable Codex exclusion list stopped the running agent"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
+  # Under a declared account list the proof reads that account's CODEX_HOME.
+  mkdir -p "$dir/acct"
+  : > "$dir/acct/auth.json"
+  printf '%s\n' "$dir/acct" > "$dir/home/config/codex-accounts"
+  echo "account=$dir/acct" >> "$dir/home/state/$id.meta"
+  : > "$log"
+  out=$(FM_FAKE_CODEX_LOG="$log" run_control "$dir" "$id" relaunch --note "account home"); rc=$?
+  expect_code 0 "$rc" "a Codex relaunch on a declared account with a provable list should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" "CODEX_HOME='$dir/acct'" "the replacement should launch under the account's Codex home"
+  grep -F "ARGS=plugin list --json" "$log" | grep -qF "CODEX_HOME=$dir/acct PWD=" \
+    || fail "the proof must read the account's Codex home: $(cat "$log")"
+  ! grep -F "ARGS=plugin list" "$log" | grep -qvF "CODEX_HOME=$dir/acct PWD=" \
+    || fail "the proof must not read another Codex home: $(cat "$log")"
+  pass "fm-control relaunch: a Codex replacement keeps every server, plugin, and app off, and refuses before stopping when that cannot be proven"
+}
+
 test_exclude_tools_refusals_happen_before_the_agent_stops() {
   local dir out rc id=rl-excl-refuse
   dir=$(new_case excl-refuse "$id")
@@ -3952,6 +3992,7 @@ test_codex_account_list_relaunch_keeps_or_moves_the_recorded_account
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
+test_codex_exclude_tools_follow_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops
 test_explicit_model_wins_over_the_recorded_one
 test_relaunch_onto_an_unverified_harness_is_refused

@@ -1352,13 +1352,21 @@ resolve_relaunch_profile() {
   # signed out must refuse here, while nothing has changed yet.
   # Under a declared Claude or Codex account list, the replacement stays on
   # the account the task records unless --account explicitly moves it.
-  local account_model=$TARGET_MODEL account_mate=
+  local account_model=$TARGET_MODEL account_mate= account_selected account_root=
   [ "$account_model" != default ] || account_model=
   [ "$KIND" != secondmate ] || account_mate=$ID
   TARGET_ACCOUNT=$(fm_worker_account_relaunch_request "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$PRIOR_HARNESS" "$(fm_meta_get "$META" account)" "$NEW_ACCOUNT" "$account_mate") || return 1
-  fm_worker_account_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
-    "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT" >/dev/null || return 1
+  account_selected=$(fm_worker_account_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
+    "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT") || return 1
+  # The selected account's root is the CODEX_HOME a Codex replacement runs
+  # under, so its tool-exclusion proof below reads that same store (a declared
+  # account with no root runs with CODEX_HOME unset, Codex's ~/.codex).
+  if [ -n "$account_selected" ] && [ "$TARGET_HARNESS" = codex ]; then
+    account_root=${account_selected#*$'\t'}
+    account_root=${account_root%%$'\t'*}
+    [ -n "$account_root" ] || account_root=$HOME/.codex
+  fi
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$account_mate" >/dev/null || return 1
   # Likewise polytoken's launch profile and wiring refusals
@@ -1379,7 +1387,7 @@ resolve_relaunch_profile() {
   # runtime that cannot hide the listed tools, refuses here, before the old
   # agent stops. Secondmate agents are not covered.
   if [ "$KIND" != secondmate ]; then
-    fm_exclude_tools_check "$TARGET_HARNESS" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$WT" >/dev/null || return 1
+    fm_exclude_tools_check "$TARGET_HARNESS" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$WT" "$account_root" >/dev/null || return 1
   fi
 }
 

@@ -2107,7 +2107,7 @@ test_pi_exclude_tools_absent_and_empty_lists() {
 
 test_exclude_tools_non_pi_runtime_refuses_non_empty_list() {
   local harness rec id out status
-  for harness in codex grok; do
+  for harness in grok; do
     id="excl-refuse-${harness}-z9i"
     rec=$(make_spawn_case "excl-refuse-${harness}" "$harness" "$id")
     read_case_record "$rec"
@@ -2131,6 +2131,134 @@ test_exclude_tools_non_pi_runtime_refuses_non_empty_list() {
   assert_contains "$out" "config/crew-exclude-tools" "the raw-launch refusal must name the config file"
   [ ! -s "$LAUNCH_LOG" ] || fail "a raw launch ignored the exclusion list"
   pass "a runtime that cannot hide tools, or a raw launch, refuses a non-empty exclusion list"
+}
+
+# Codex cannot hide one tool: a non-empty list is honored only under a reviewed
+# posture and when Codex's own listings, run with the launch's flags, show no
+# MCP server, plugin, or app left (bin/fm-exclude-tools-lib.sh). The fake codex
+# answers only those listings and records anything else as FORBIDDEN.
+install_fake_codex() {  # <fakebin>
+  cp "$ROOT/tests/fixtures/fm-fake-codex-listings.sh" "$1/codex"
+  chmod +x "$1/codex"
+}
+
+CODEX_EXCLUDE_FLAGS="--disable hooks '--disable' 'plugins' '--disable' 'apps' '--disable' 'skill_mcp_dependency_install' '-c' 'mcp_servers.node_repl.enabled=false' '-c' 'mcp_servers.play-wright.enabled=false' -c "
+
+test_codex_exclude_tools_proven_launch() {
+  local kindflag posture id rec out status launch log
+  for kindflag in --ship --scout; do
+    for posture in approve-for-me restricted; do
+      id="excl-codex-${kindflag#--}-$posture-z9k"
+      rec=$(make_spawn_case "excl-codex-${kindflag#--}-$posture" codex "$id")
+      read_case_record "$rec"
+      install_fake_codex "$FAKEBIN_DIR"
+      write_exclude_file "$HOME_DIR" 'mcp__plugin_github_github' 'SendMessage'
+      if [ "$posture" = restricted ]; then
+        printf 'restricted' > "$HOME_DIR/config/codex-permission-mode"
+      else
+        printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
+      fi
+      log=$CASE_DIR/codex.log
+      if [ "$kindflag" = --scout ]; then
+        out=$(FM_FAKE_CODEX_LOG="$log" run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+      else
+        out=$(FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      fi
+      status=$?
+      expect_code 0 "$status" "codex $kindflag $posture spawn with a provable list should launch"$'\n'"$out"
+      launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+      assert_contains "$launch" "$CODEX_EXCLUDE_FLAGS" "codex $kindflag $posture launch must switch off plugins, apps, and every listed server"
+      assert_contains "$out" "config/crew-exclude-tools is honored for codex" "the launch must say why the list is honored"
+      assert_grep 'ARGS=mcp list --json' "$log" "the proof must read codex's server listing"
+      assert_grep 'ARGS=plugin list --json' "$log" "the proof must read codex's plugin listing"
+      assert_grep 'ARGS=features list' "$log" "the proof must read codex's feature listing"
+      assert_not_contains "$(cat "$log")" FORBIDDEN "the proof must run only codex's listing commands"
+    done
+  done
+  pass "codex ship and scout launches honor a provable exclusion list by switching off every server, plugin, and app"
+}
+
+test_codex_exclude_tools_refusals() {
+  local variant id rec out status log want n=0
+  for variant in bypass builtin version badname injection garbage mcp-fails plugin-fails server-stays extra-server plugin feature-on; do
+    n=$((n + 1))
+    id="excl-codex-refuse-$n-z9l"
+    rec=$(make_spawn_case "excl-codex-refuse-$n" codex "$id")
+    read_case_record "$rec"
+    install_fake_codex "$FAKEBIN_DIR"
+    write_exclude_file "$HOME_DIR" 'mcp__plugin_github_github' 'SendMessage'
+    [ "$variant" = bypass ] || printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
+    log=$CASE_DIR/codex.log
+    : > "$log"
+    case "$variant" in
+    bypass)
+      want="set config/codex-approval-mode to approve-for-me (or config/codex-permission-mode to restricted)"
+      out=$(FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      ;;
+    builtin)
+      write_exclude_file "$HOME_DIR" 'mcp__plugin_github_github' 'shell'
+      want="an entry could name a Codex built-in tool"
+      out=$(FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      ;;
+    version)
+      want="verified only for codex-cli 0.179.0 and the codex on PATH reports 'codex-cli 0.180.0'"
+      out=$(FM_FAKE_CODEX_VERSION='codex-cli 0.180.0' FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      ;;
+    badname)
+      want="named a server outside letters, digits, _ and -"
+      out=$(FM_FAKE_CODEX_SERVERS='node_repl bad.name' FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      ;;
+    injection)
+      want="named a server outside letters, digits, _ and -"
+      out=$(FM_FAKE_CODEX_SERVERS='node_repl x;touch${IFS}pwned' FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      ;;
+    garbage | mcp-fails)
+      want="codex mcp list failed, printed an unknown shape"
+      out=$(FM_FAKE_CODEX_CASE=$variant FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      ;;
+    server-stays | extra-server)
+      want="still showed a server enabled"
+      out=$(FM_FAKE_CODEX_CASE=$variant FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      ;;
+    plugin | plugin-fails)
+      want="codex plugin list failed, printed an unknown shape, or still listed a plugin"
+      out=$(FM_FAKE_CODEX_CASE=$variant FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      ;;
+    feature-on)
+      want="did not show apps off"
+      out=$(FM_FAKE_CODEX_CASE=$variant FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      ;;
+    esac
+    status=$?
+    expect_code 1 "$status" "codex spawn must refuse the list in the $variant case"$'\n'"$out"
+    assert_contains "$out" "config/crew-exclude-tools" "the $variant refusal must name the file"
+    assert_contains "$out" "$want" "the $variant refusal must say why"
+    [ ! -s "$LAUNCH_LOG" ] || fail "codex launched in the $variant case"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the $variant refusal still wrote a task record"
+    [ ! -e "$WT_DIR/pwned" ] && [ ! -e "$PROJ_DIR/pwned" ] || fail "a configured server name ran as a command"
+    assert_not_contains "$(cat "$log")" FORBIDDEN "the $variant case ran something other than a codex listing"
+    case "$variant" in
+    bypass | builtin) [ ! -s "$log" ] || fail "the $variant refusal should not need to ask codex anything" ;;
+    esac
+  done
+  pass "codex refuses a non-empty exclusion list under bypass, on an unsafe entry or server name, a changed version, or any listing it cannot prove"
+}
+
+test_codex_without_exclude_list_is_unchanged() {
+  local id rec out status launch log
+  id=excl-codex-none-z9m
+  rec=$(make_spawn_case excl-codex-none codex "$id")
+  read_case_record "$rec"
+  install_fake_codex "$FAKEBIN_DIR"
+  log=$CASE_DIR/codex.log
+  out=$(FM_FAKE_CODEX_LOG="$log" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "codex spawn without an exclusion list should launch at its bypass default"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  assert_contains "$launch" "--dangerously-bypass-approvals-and-sandbox --disable hooks -c " "a home without a list must keep the existing codex launch"
+  assert_not_contains "$launch" "'plugins'" "a home without a list must not switch off codex plugins"
+  [ ! -s "$log" ] || fail "a home without a list must not ask codex for its listings"
+  pass "codex launches in a home without an exclusion list are unchanged"
 }
 
 test_pi_exclude_tools_malformed_entry_refuses_before_endpoint() {
@@ -3230,6 +3358,9 @@ test_claude_exclude_tools_leave_the_rest_of_the_launch_unchanged
 test_pi_exclude_tools_worker_registry_reports
 test_pi_exclude_tools_absent_and_empty_lists
 test_exclude_tools_non_pi_runtime_refuses_non_empty_list
+test_codex_exclude_tools_proven_launch
+test_codex_exclude_tools_refusals
+test_codex_without_exclude_list_is_unchanged
 test_pi_exclude_tools_malformed_entry_refuses_before_endpoint
 test_pi_exclude_tools_read_failure_refuses_before_launch
 test_pi_exclude_tools_do_not_leak_across_homes_or_to_secondmates
