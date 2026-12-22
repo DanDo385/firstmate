@@ -90,6 +90,9 @@
 #                different, self-proving thing: real claude 2.x draws exactly
 #                that (`─` rule, `❯`+NBSP, `─` rule), so the glyph inside the
 #                pair carries the shape and no identity is needed.
+#                agy draws the same pair over a bare SHELL glyph `>`; that
+#                pair is proven only by agy's whole structure, its status row
+#                included (_fm_composer_agy_pair_verdict).
 #
 # THE COMPOSER FOOTER ZONE (task firstmate-doorbell-vals-pending-p1): a
 # harness draws its own furniture BELOW the composer - a user statusLine, a
@@ -2646,6 +2649,56 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
   fi
 }
 
+# The agy (Antigravity CLI) composer: a separated pair proven by its WHOLE
+# structure, never by the `>` alone (verified live, agy 1.6.1 on Herdr 0.9.3,
+# docs/verification/agy.md "Composer"). The bottom-most separator pair holds
+# exactly one row, which leads with the bare shell glyph `>`; both rules are
+# the same width; the row directly below the closing rule is agy's own idle
+# status row, which opens with `? for shortcuts`; and nothing but blank rows
+# follows it. A busy turn replaces that status row with `esc to cancel`, a
+# wrapped draft adds rows to the pair, and a dead shell prints its prompt
+# below the status row, so each of those fails the proof and stays `unknown`.
+# A single prompt row carrying text is a visible draft: `pending` on a styled
+# capture, `unknown` on an unstyled one where ghost text is unreadable. An
+# identity, when known, must be agy and idle/done for `empty`; a working or
+# blocked agy may be parked on a prompt the structure cannot see.
+_fm_composer_agy_pair_verdict() {  # <screen> <styled> <agy-status-or-empty>
+  local screen=$1 styled=$2 agent_status=$3 open close row raw open_rule close_rule prompt status content total
+  open=$FM_COMPOSER_SCAN_PI_OPEN
+  close=$FM_COMPOSER_SCAN_PI_CLOSE
+  if [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" != 1 ] \
+     || [ "$close" != "$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR" ] \
+     || [ "$((close - open))" -ne 2 ]; then
+    printf 'unknown'
+    return 0
+  fi
+  open_rule=$(_fm_composer_row_content "$(_fm_composer_screen_row "$open" "$screen")" 0)
+  close_rule=$(_fm_composer_row_content "$(_fm_composer_screen_row "$close" "$screen")" 0)
+  prompt=$(_fm_composer_row_content "$(_fm_composer_screen_row "$((open + 1))" "$screen")" 0)
+  status=$(_fm_composer_row_content "$(_fm_composer_screen_row "$((close + 1))" "$screen")" 0)
+  [ "$open_rule" = "$close_rule" ] || { printf 'unknown'; return 0; }
+  case "$prompt" in '>'*) ;; *) printf 'unknown'; return 0 ;; esac
+  case "$status" in '? for shortcuts'*) ;; *) printf 'unknown'; return 0 ;; esac
+  total=$(printf '%s\n' "$screen" | awk 'END { print NR }')
+  row=$((close + 2))
+  while [ "$row" -lt "$total" ]; do
+    raw=$(_fm_composer_row_content "$(_fm_composer_screen_row "$row" "$screen")" 0)
+    [ -z "$raw" ] || { printf 'unknown'; return 0; }
+    row=$((row + 1))
+  done
+  content=$(_fm_composer_row_content "$(_fm_composer_screen_row "$((open + 1))" "$screen")" "$styled")
+  content=${content#>}
+  fm_composer_normalize_trim_var content
+  if [ -n "$content" ]; then
+    if [ "$styled" = 1 ]; then printf 'pending'; else printf 'unknown'; fi
+    return 0
+  fi
+  case "$agent_status" in
+    ''|idle|done) printf 'empty' ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
 # The pi separated-shape verdict: identity + structure conjunction (herdr's
 # rule, now fleet-wide). A missing identity capability keeps the shape
 # unknown; an unfetched identity on an identity-capable backend asks the
@@ -2655,10 +2708,12 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
 # is drawn above the separator pair, so the composer region looks free while the
 # keys would answer the prompt instead of composing (issue #2797). Structure
 # cannot disprove that, so a blocked pi defers rather than claiming empty.
+# Where no identity is available, or it names agy, the pair is read only by
+# agy's self-proving structure (_fm_composer_agy_pair_verdict).
 _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   local screen=$1 styled=$2 has_identity=$3 identity=$4 agent agent_status state
   if [ "$has_identity" != 1 ]; then
-    printf 'unknown'
+    _fm_composer_agy_pair_verdict "$screen" "$styled" ''
     return 0
   fi
   if [ -z "$identity" ]; then
@@ -2666,11 +2721,15 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
     return 0
   fi
   if [ "$identity" = probe-absent ]; then
-    printf 'unknown'
+    _fm_composer_agy_pair_verdict "$screen" "$styled" ''
     return 0
   fi
   agent=${identity%%$'\t'*}
   agent_status=${identity#*$'\t'}
+  if [ "$agent" = agy ]; then
+    _fm_composer_agy_pair_verdict "$screen" "$styled" "$agent_status"
+    return 0
+  fi
   # polytoken is the second verified owner of the separated shape (verified
   # live, 0.8.19: a full-width separator pair over one blank or pending
   # content row with a footer below), so its identity passes the same

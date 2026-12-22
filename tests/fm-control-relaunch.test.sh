@@ -147,6 +147,12 @@ case "${1:-}" in
         printf '%s' "$((left - 1))" > "$D/redraw-reads"
       fi
     fi
+    # A recorded screen replaces the modelled box, for a harness whose idle
+    # composer is not a bordered box.
+    if [ -f "$D/screen" ]; then
+      cat "$D/screen"
+      exit 0
+    fi
     if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else
@@ -590,6 +596,47 @@ test_discard_composer_refuses_text_it_cannot_name() {
   assert_no_grep "/exit" "$dir/fake/literal" "no exit command may be typed"
   [ "$(cat "$dir/fake/composer")" = i ] || fail "the composer text must be left untouched"
   pass "fm-control --discard-composer: refuses pending text it cannot capture and name"
+}
+
+# agy's idle composer is a bare `>` between two full-width rules above its
+# `? for shortcuts` status row. That whole structure proves it empty, so an
+# idle agy worker stops cleanly; a draft in the same structure still refuses.
+agy_idle_screen() {  # <composer-row>
+  local rule
+  rule=$(printf '─%.0s' $(seq 78))
+  printf '%s\n' "$rule" "$1" "$rule" '? for shortcuts                                    Gemini 3.8 Flash · low'
+}
+
+test_agy_idle_worker_exits_and_a_draft_still_refuses() {
+  local dir out rc
+  dir=$(new_case agy-idle-exit rl60)
+  add_ship_task "$dir" rl60 agy
+  printf 'agy' > "$dir/fake/command"
+  agy_idle_screen '> ' > "$dir/fake/screen"
+  out=$(run_control "$dir" rl60 exit); rc=$?
+  expect_code 0 "$rc" "an idle agy worker should stop"$'\n'"$out"
+  assert_contains "$out" "stopped rl60" "the agent should be reported stopped"
+  [ "$(cat "$dir/fake/literal")" = /quit ] \
+    || fail "only agy's exit command should be typed: $(cat "$dir/fake/literal")"
+
+  dir=$(new_case agy-draft-exit rl61)
+  add_ship_task "$dir" rl61 agy
+  printf 'agy' > "$dir/fake/command"
+  agy_idle_screen '> half-typed steer' > "$dir/fake/screen"
+  out=$(run_control "$dir" rl61 exit); rc=$?
+  expect_code 1 "$rc" "an agy draft must refuse"
+  assert_contains "$out" "composer visibly holds pending text" "the refusal should name the draft"
+  [ "$(cat "$dir/fake/command")" = agy ] || fail "a refused exit must leave the agent running"
+  assert_no_grep "/quit" "$dir/fake/literal" "the exit command must not be typed onto a draft"
+
+  dir=$(new_case agy-busy-exit rl62)
+  add_ship_task "$dir" rl62 agy
+  printf 'agy' > "$dir/fake/command"
+  printf '%s\n' 'output' '> ' 'esc to cancel' > "$dir/fake/screen"
+  out=$(run_control "$dir" rl62 exit); rc=$?
+  [ "$rc" != 0 ] || fail "an unproven agy screen must not report a stop"$'\n'"$out"
+  assert_no_grep "/quit" "$dir/fake/literal" "the exit command must not be typed onto an unproven screen"
+  pass "fm-control exit: an idle agy worker stops; a draft or an unproven screen refuses"
 }
 
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven() {
@@ -3693,6 +3740,7 @@ test_discard_composer_refuses_what_it_cannot_clear
 test_discard_composer_waits_for_redraw_and_stops_on_unreadable
 test_discard_composer_refuses_text_it_cannot_name
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
+test_agy_idle_worker_exits_and_a_draft_still_refuses
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_accepts_a_standalone_clone_worktree
 test_relaunch_refusal_of_the_project_primary_checkout_still_leaves_no_replacement

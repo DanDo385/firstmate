@@ -1473,6 +1473,75 @@ test_contiguous_transcript_reanchors_on_live_prompt() {
   pass "fm_composer_classify_screen: a row-leading agent glyph reanchors the live composer"
 }
 
+# agy (Antigravity CLI) draws its idle composer as a bare unstyled `>` between
+# two full-width `─` rules, directly above its `? for shortcuts` status row
+# (docs/verification/agy.md "Composer"). A bare `>` alone is the dead-shell
+# prompt, so only that whole structure proves an empty composer; a draft, a
+# dialog, a busy status row, a dead shell, or a contradicting identity must
+# still refuse.
+agy_screen() {  # <composer-rows> <status-row> [rows-below]
+  local rule dim=$'\033[2m' reset=$'\033[0m'
+  rule=$(printf '─%.0s' $(seq 78))
+  printf '%s\n' 'reply landed' '' "$rule"
+  printf '%s\n' "$1"
+  printf '%s\n' "$rule" "$2                                                  ${dim}Gemini 3.8 Flash · low${reset}"
+  [ -z "${3:-}" ] || printf '%s\n' "$3"
+}
+
+test_agy_idle_composer_is_proven_by_its_whole_structure() {
+  local idle busy draft out rule short trust
+  rule=$(printf '─%.0s' $(seq 78))
+  idle=$(agy_screen '> ' '? for shortcuts')
+  assert_screen "agy idle on herdr" empty "$CAPS_STYLED" "$idle" '' $'agy\tidle'
+  assert_screen "agy idle on herdr, unprobed identity" need-identity "$CAPS_STYLED" "$idle"
+  assert_screen "agy idle on herdr, identity probe absent" empty "$CAPS_STYLED" "$idle" '' probe-absent
+  assert_screen "agy idle on zellij" empty "$CAPS_STYLED_NOID" "$idle"
+  assert_screen "agy idle on cmux/orca" empty "$CAPS_PLAIN" "$idle"
+  assert_screen "agy idle on tmux, cursor on the prompt row" empty "$CAPS_TMUX" "$idle" 3 probe-absent
+  assert_screen "agy idle on tmux, cursor off the composer" unknown "$CAPS_TMUX" "$idle" 5 probe-absent
+  assert_screen "agy idle with no space after the prompt" empty "$CAPS_STYLED_NOID" "$(agy_screen '>' '? for shortcuts')"
+
+  draft=$(agy_screen '> fix the failing tests' '? for shortcuts')
+  assert_screen "agy draft on herdr" pending "$CAPS_STYLED" "$draft" '' $'agy\tidle'
+  assert_screen "agy draft on zellij" pending "$CAPS_STYLED_NOID" "$draft"
+  assert_screen "agy draft on an unstyled capture" unknown "$CAPS_PLAIN" "$draft"
+  assert_screen "agy wrapped draft" unknown "$CAPS_STYLED" \
+    "$(agy_screen $'> a long draft that wraps\n  onto a second row' '? for shortcuts')" '' $'agy\tidle'
+
+  busy=$(agy_screen '> ' 'esc to cancel')
+  assert_screen "agy busy status row" unknown "$CAPS_STYLED" "$busy" '' $'agy\tworking'
+  assert_screen "agy busy status row, no identity" unknown "$CAPS_STYLED_NOID" "$busy"
+  assert_screen "agy idle screen while herdr reports working" unknown "$CAPS_STYLED" "$idle" '' $'agy\tworking'
+  assert_screen "agy idle screen while herdr reports blocked" unknown "$CAPS_STYLED" "$idle" '' $'agy\tblocked'
+
+  trust=$(printf '%s\n' 'Do you trust the contents of this project?' '' \
+    'Antigravity CLI requires permission to read, edit, and execute files here.' '' \
+    '> Yes, I trust this folder' '  No, exit')
+  assert_screen "agy trust dialog" unknown "$CAPS_STYLED_NOID" "$trust"
+  assert_screen "agy trust dialog on herdr" unknown "$CAPS_STYLED" "$trust" '' $'agy\tidle'
+
+  # Dead shells: a bare prompt alone, an agy frame left behind above one, and
+  # the rule pair over `>` with no agy status row under it.
+  assert_screen "bare shell prompt" unknown "$CAPS_STYLED_NOID" '>'
+  assert_screen "agy frame above a dead shell" unknown "$CAPS_STYLED_NOID" \
+    "$(agy_screen '> ' '? for shortcuts' '$')"
+  assert_screen "agy frame above a dead shell, cursor on the shell" unknown "$CAPS_TMUX" \
+    "$(agy_screen '> ' '? for shortcuts' '$')" 6 probe-absent
+  assert_screen "rule pair over a shell prompt with no status row" unknown "$CAPS_STYLED_NOID" \
+    "$(printf '%s\n' 'output' "$rule" '> ' "$rule")"
+  assert_screen "status row separated from the rule pair" unknown "$CAPS_STYLED_NOID" \
+    "$(printf '%s\n' 'output' "$rule" '> ' "$rule" '' '? for shortcuts')"
+  short=$(printf '─%.0s' $(seq 40))
+  assert_screen "mismatched rule widths" unknown "$CAPS_STYLED_NOID" \
+    "$(printf '%s\n' 'output' "$rule" '> ' "$short" '? for shortcuts')"
+
+  # A contradicting identity never borrows agy's shape.
+  out=$(fm_composer_classify_screen "$CAPS_STYLED" "$idle" '' $'pi\tidle')
+  [ "$out" != empty ] || fail "a pi identity must not prove agy's shape empty"
+  assert_screen "agy shape under a claude identity" unknown "$CAPS_STYLED" "$idle" '' $'claude\tidle'
+  pass "fm_composer_classify_screen: agy's whole idle structure proves an empty composer; drafts, dialogs, busy rows and dead shells refuse"
+}
+
 test_lower_dead_shell_invalidates_cursorless_candidate() {
   local stale live out
   stale=$'old transcript\n❯\nprocess exited\n$'
@@ -1780,6 +1849,7 @@ test_matrix_claude_inside_zellij_ansi_dump
 test_strict_blank_row_divergence
 test_bare_wrap_region_classifies
 test_contiguous_transcript_reanchors_on_live_prompt
+test_agy_idle_composer_is_proven_by_its_whole_structure
 test_lower_dead_shell_invalidates_cursorless_candidate
 test_cursorless_bare_wrap_region_classifies
 test_cursorless_container_rejects_contiguous_lower_activity

@@ -202,10 +202,14 @@ Herdr tracks agy natively (`antigravity-cli` integration, detected as `agent=agy
 The tmux adapter classifies the anchored process names `agy` and `antigravity` as `agent` through the shared name vocabulary in `bin/fm-agent-process-lib.sh`, the muse/omp precedent for short bare-word names; `exe` reads as `agent` only with the argv[0] evidence above.
 agy is included in the session-lock name vocabulary in `bin/fm-session-lock-lib.sh` (`FM_HARNESS_RE` and `FM_HARNESS_NAMES`), recognizing an agy ancestor process as a verified session-lock holder.
 
-## Composer: unknown by design
+## Composer: proven by its whole structure
 
 Byte-level capture of the idle pane shows a bare unstyled `>` between two full-width `─` rules, with an unstyled `? for shortcuts` cell and a dim (`SGR 2`) model cell in the status row below.
-The shared classifier reads that bare `>` as `unknown` under the dead-shell rule, never `empty`.
+A bare `>` alone stays `unknown` under the dead-shell rule; only that whole structure proves an empty composer (`_fm_composer_agy_pair_verdict` in `bin/fm-composer-lib.sh`).
+The proof needs the bottom-most rule pair to hold exactly one `>` row, both rules the same width, the `? for shortcuts` status row directly below, and nothing after it, so a busy turn, a wrapped draft, a dialog, or a dead shell's prompt still refuses.
+A known Herdr identity must also be agy and idle.
+This is what lets `bin/fm-control.sh exit` and `relaunch` stop an idle agy worker, which agy 1.6.1 on Herdr 0.9.3 (2026-12-22) refused as `unknown`.
+`tests/fm-composer-lib.test.sh` pins the classifier cases and `tests/fm-control-relaunch.test.sh` pins the exit path.
 Steering still confirms delivery: the Herdr submit core leads with the native `idle`-to-`working` transition, which agy performs, and the delivery footer regex covers the tmux path.
 agy renders the busy footer late for that confirm loop - about 1.5 s after Enter for a short steer and 4-5 s for a realistic longer brief, measured live on `agy 1.2.1` (2026-09-12) against the shared budget's 3 x 0.4 s - so `bin/fm-send.sh` gives agy typed targets a longer default submit-confirm budget (20 retries, about 8 s at the default cadence); an explicit `FM_SEND_RETRIES` still wins and every other harness keeps the shared 3-retry default.
 `tests/fm-send-agy-confirm.test.sh` pins the raised default and `tests/fm-agy-harness.test.sh` pins the Herdr transition path.
