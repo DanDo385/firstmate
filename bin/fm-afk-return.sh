@@ -534,7 +534,7 @@ scan_landed_awaiting_cleanup() {  # -> <task>\t<url> rows
 
 render_return_brief() {  # <evidence-file> <blockers-file> <since-epoch> <drain-ok>
   local evidence=$1 blockers=$2 since=$3 drain_ok=$4 now record superseded superseded_at archive_dir stamp
-  local tag task key summary count routine routine_visible captain visible_outcomes live held_err last verb rows status url drained=0 pointer
+  local tag task key summary count routine routine_visible captain visible_outcomes live retained retained_text held_err last verb rows status url drained=0 pointer
   now=$(date +%s)
   # Where main processes outcomes through the drain's BRANCH OUTCOMES section
   # (the supervision host off Pi, docs/supervision-host.md "Captain outcomes"),
@@ -693,9 +693,16 @@ EOF
 
   # 7. cost.
   live=0
-  for meta in "$STATE"/*.meta; do [ -f "$meta" ] && live=$((live + 1)); done
-  printf 'Cost: %s supervision outcome(s) recorded (%s routine, %s captain); %s task(s) live at return.\n' \
-    "$((routine + captain))" "$routine" "$captain" "$live"
+  retained=0
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] || continue
+    # A deliberately stopped task runs no agent (fm-capacity.sh owns "retained").
+    if [ -e "${meta%.meta}.control-parked" ]; then retained=$((retained + 1)); else live=$((live + 1)); fi
+  done
+  retained_text=
+  [ "$retained" -eq 0 ] || retained_text=", $retained stopped with work kept"
+  printf 'Cost: %s supervision outcome(s) recorded (%s routine, %s captain); %s task(s) live at return%s.\n' \
+    "$((routine + captain))" "$routine" "$captain" "$live" "$retained_text"
 }
 
 return_reconcile() {

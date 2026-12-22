@@ -3603,6 +3603,10 @@ test_restarting_a_stopped_task_passes_the_active_worker_limits() {
       FM_HOME="$dir/home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null || fail "away entry failed"
     elif [ "$limit" = lane ]; then
       printf '1\nadmit-spawns\n' > "$dir/home/config/lane-capacity"
+      # The lane gate also reads this host's real load; enough cores keep a busy
+      # machine from deferring a restart the lane count admits.
+      printf '#!/usr/bin/env bash\necho 4096\n' > "$dir/fakebin/getconf"
+      chmod +x "$dir/fakebin/getconf"
     else
       printf 'proj 1\n' > "$dir/home/config/project-capacity"
     fi
