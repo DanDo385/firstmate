@@ -1988,6 +1988,44 @@ test_dialog_heading_and_footer_must_be_the_recorded_lines() {
   pass "a buried heading or a different last line is not the exit picker"
 }
 
+# Claude Code 2.1.354 asks once per --add-dir folder no trusted folder covers,
+# defaulting to "No, exit", so an Enter typed into it exits the worker. The
+# rows below are a reconstruction from the observed heading and default and
+# the option strings the 2.1.354 binary carries, not a byte capture.
+claude_folder_question_screen() {  # <heading>
+  printf '%s\n' "$1" '' '  /Users/someone/fm-home/state/operational-inbox' '' \
+    '  1. Yes, add it' '  2. No, start without it' '❯ 3. No, exit' '' 'Enter to confirm · Esc to cancel'
+}
+
+test_claude_folder_question_is_a_blocking_dialog() {
+  local screen out rule
+  for heading in 'Adding a new directory' 'Add and trust this folder?'; do
+    screen=$(claude_folder_question_screen "$heading")
+    out=$(fm_composer_blocking_dialog "$screen") \
+      || fail "the Claude folder question headed '$heading' must be a blocking dialog"
+    [ "$out" = 'Claude added-folder trust question' ] || fail "wrong dialog name for '$heading': '$out'"
+    out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" | sed '$d' | sed '$d')") \
+      || fail "the question ending on its option list must still be a blocking dialog"
+  done
+  # The same words quoted in a transcript above a live Claude composer.
+  rule='────────────────────────────────'
+  screen=$(printf '%s\n' "$(claude_folder_question_screen 'Adding a new directory')" '' \
+    "$rule" "❯ $NBSP" "$rule" '  ? for shortcuts')
+  fm_composer_blocking_dialog "$screen" >/dev/null \
+    && fail "the question quoted above a live composer must not be a dialog"
+  # The heading alone, or an exit row with no heading above it, is not the question.
+  fm_composer_blocking_dialog "$(printf '%s\n' 'Adding a new directory' '  some/path')" >/dev/null \
+    && fail "a heading without its No, exit option must not be a dialog"
+  fm_composer_blocking_dialog "$(printf '%s\n' '❯ 3. No, exit' 'Adding a new directory')" >/dev/null \
+    && fail "an exit row above the heading must not be a dialog"
+  fm_composer_dialog_sink_prepare || fail "the dialog sink could not be prepared"
+  fm_composer_classify_screen "$CAPS_STYLED" "$(claude_folder_question_screen 'Adding a new directory')" '' $'claude\tblocked' >/dev/null
+  [ "$(fm_composer_blocking_dialog_noted)" = 'Claude added-folder trust question' ] \
+    || fail "a composer read must note the Claude folder question for its callers"
+  fm_composer_dialog_sink_release
+  pass "the Claude added-folder trust question is a blocking dialog; quoted text is not"
+}
+
 test_dialog_classification_without_a_sink() {
   local screen out before after
   screen=$(exit_picker_screen)
@@ -2092,6 +2130,7 @@ test_background_exit_picker_stays_pending_and_blocks_retry
 test_codex_hook_screens_hide_the_composer
 test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_classification_without_a_sink
+test_claude_folder_question_is_a_blocking_dialog
 test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive

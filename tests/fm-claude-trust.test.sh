@@ -676,6 +676,70 @@ test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief() {
   pass "fm-spawn.sh: a claude spawn pre-trusts its worktree and launches with a readable brief doorbell"
 }
 
+# Claude Code 2.1.354 asks once per --add-dir folder no trusted folder covers,
+# with "No, exit" preselected. Firstmate never answers it: the launch reports
+# that a person has to, keeps the record and window, and types nothing more.
+# Rows reconstructed from the observed heading and default plus the option
+# strings the 2.1.354 binary carries.
+claude_screen_wrapper() {  # <fakebin>
+  mv "$1/tmux" "$1/tmux.fixture"
+  cat > "$1/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = capture-pane ] && [ -n "${FM_FAKE_SCREEN_FILE:-}" ]; then
+  cat "$FM_FAKE_SCREEN_FILE"; exit 0
+fi
+exec "$(dirname "$0")/tmux.fixture" "$@"
+SH
+  chmod +x "$1/tmux"
+}
+
+claude_folder_spawn() {  # <case-dir> <id> <screen-file>
+  local case_dir=$1 id=$2 home proj wt fakebin
+  home="$case_dir/home"; proj="$case_dir/project"; wt="$case_dir/wt"
+  mkdir -p "$case_dir/claude-config"
+  fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
+  claude_screen_wrapper "$fakebin"
+  fm_test_spawn_home "$home" claude
+  fm_git_worktree "$proj" "$wt" "wt-$id"
+  fm_test_spawn_brief "$home" "$id"
+  FM_TEST_CLAUDE_CONFIG_DIR="$case_dir/claude-config" FM_FAKE_ENTER_LOG="$case_dir/enters" \
+    FM_FAKE_SCREEN_FILE="$3" FM_CLAUDE_LAUNCH_POLLS=3 FM_CLAUDE_POLL_INTERVAL=0 \
+    fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off
+}
+
+test_claude_folder_question_is_reported_not_answered() {
+  local case_dir out rc rule screen
+  rule='────────────────────────────────'
+  case_dir="$TMP_ROOT/folder-question"
+  mkdir -p "$case_dir"
+  printf '%s\n' 'Adding a new directory' '' '  /somewhere/state/operational-inbox' '' \
+    '  1. Yes, add it' '  2. No, start without it' '❯ 3. No, exit' '' \
+    'Enter to confirm · Esc to cancel' > "$case_dir/screen"
+  out=$(claude_folder_spawn "$case_dir" folderq "$case_dir/screen"); rc=$?
+  expect_code 1 "$rc" "a launch parked on the folder question must not report success: $out"
+  assert_contains "$out" "a person has to answer it" "the refusal must say a person has to answer"
+  assert_not_contains "$out" "spawned folderq" "the launch reported success"
+  assert_grep 'blocked [key=claude-folder-question]' "$case_dir/home/state/folderq.status" \
+    "the task status does not record the open question"
+  assert_present "$case_dir/home/state/folderq.meta" "the task record was dropped while the worker waits"
+  [ -s "$case_dir/fake/fakebin/.spawn-window" ] || fail "the worker window was closed under the open question"
+  [ "$(grep -c . "$case_dir/enters" 2>/dev/null || echo 0)" -le 1 ] \
+    || fail "an Enter beyond the launch line reached the folder question: $(cat "$case_dir/enters")"
+
+  # An idle Claude composer, even under a transcript quoting the question, is
+  # a launch past it.
+  case_dir="$TMP_ROOT/folder-question-past"
+  mkdir -p "$case_dir"
+  { cat "$TMP_ROOT/folder-question/screen"; printf '%s\n' '' "$rule" '❯ ' "$rule" '  ? for shortcuts'; } \
+    > "$case_dir/screen"
+  out=$(claude_folder_spawn "$case_dir" folderok "$case_dir/screen"); rc=$?
+  expect_code 0 "$rc" "a Claude composer on screen is a launch past the question: $out"
+  assert_contains "$out" "spawned folderok" "the launch did not report success"
+  assert_no_grep 'claude-folder-question' "$case_dir/home/state/folderok.status" \
+    "a launch past the question recorded it as open"
+  pass "fm-spawn.sh: Claude's added-folder question is reported for a person, never answered"
+}
+
 # A secondmate home is the second directory a claude launch starts in, and it is
 # as unseen by Claude as a fresh worktree. The standalone-clone shape is the one
 # that wedged in production: the trust step was skipped for every secondmate, so
@@ -863,6 +927,7 @@ test_corrupt_store_fails_closed
 test_missing_node_is_refused
 test_scope_refusal_stays_fail_closed_without_node
 test_claude_spawn_pretrusts_its_worktree_and_reaches_the_brief
+test_claude_folder_question_is_reported_not_answered
 test_refused_spawn_leaves_no_task_state
 test_secondmate_standalone_clone_home_is_trusted
 test_secondmate_leased_worktree_home_is_trusted

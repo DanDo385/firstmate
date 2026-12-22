@@ -474,6 +474,9 @@ refuse_blocking_prompt() {  # <dialog-name>
   case "$1" in
     'Codex hook review picker'|'Codex hook browser')
       die "task $ID is blocked on a prompt: $1. Refusing further input. Resolve the dialog in Codex, then retry '$VERB'." ;;
+    'Claude added-folder trust question')
+      # Enter would choose its preselected "No, exit"; trust is never answered here.
+      die "task $ID is blocked on a prompt: $1. Firstmate never answers a trust question, so a person has to answer it in the worker's window, then retry '$VERB'." ;;
     *) die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it." ;;
   esac
 }
