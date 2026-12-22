@@ -105,8 +105,10 @@ SH
 agy_spaced_install() {  # <case-dir> -> install dir with a space in its path
   local dir="$1/home/John Doe/.local/share/mise/installs/antigravity-cli/1.5.6"
   mkdir -p "$dir"
-  cp "$(command -v bash)" "$dir/antigravity"
-  cp "$(command -v bash)" "$dir/exe"
+  # Symlinks, not copies: the process name follows the path that was executed,
+  # and a copied platform bash (/bin/bash on macOS) is killed at exec.
+  ln -s "$(command -v bash)" "$dir/antigravity"
+  ln -s "$(command -v bash)" "$dir/exe"
   printf '%s\n' "$dir"
 }
 
