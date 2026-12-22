@@ -1205,7 +1205,7 @@ opencode_launch_config() {  # <launch-log>
 # action first, allows the worker loop with this task's own paths, and never
 # resolves to ask; the live proof is tests/fm-opencode-worker-permission-live.test.sh.
 test_opencode_permission_mode_worker_scopes_the_launch() {
-  local rec id=profile-opencode-perm-worker-z45 out status cfg
+  local rec id=profile-opencode-perm-worker-z45 out status cfg brief
   rec=$(make_spawn_case profile-opencode-perm-worker opencode "$id")
   read_case_record "$rec"
   printf 'worker\n' > "$HOME_DIR/config/opencode-permission-mode"
@@ -1230,16 +1230,53 @@ test_opencode_permission_mode_worker_scopes_the_launch() {
     and ([$e | to_entries[] | select(.value == "allow")] | length) <= 6' >/dev/null \
     || fail "the worker map must grant only state/, the task's data and the skills outside the worktree: $cfg"
   printf '%s' "$cfg" | jq -e --arg id "$id" '.permission.bash as $b
-    | ($b | to_entries[0] == {key: "*", value: "deny"})
-    and $b["git status"] == "allow" and $b["git push *"] == null
-    and ([$b | to_entries[] | select(.key | test("^git -C .+ commit \\*$")) | .value] | index("allow") != null)
-    and ([$b | to_entries[] | select(.key | test("^echo \\* >> \u0027.*/state/" + $id + "\\.status\u0027$")) | .value] == ["allow"])
-    and ([$b | to_entries[] | select(.key | test("^mv \u0027.*/state/" + $id + "\\.inbox\u0027/\\* ")) | .value] == ["allow"])
-    and ($b | to_entries | last == {key: "find *-fls*", value: "deny"})' >/dev/null \
-    || fail "the worker shell rules lost the deny-first base, the task's Git, status or inbox commands, or the trailing denies: $cfg"
+    | ($b | to_entries) as $e
+    | ($e | map(.key)) as $k
+    | ($e[0] == {key: "*", value: "deny"})
+    and $b["pwd -P"] == "allow"
+    and $b["git status"] == "allow" and $b["git checkout -b *"] == "allow" and $b["git rev-parse *"] == "allow"
+    and $b["git push *"] == null and $b["git checkout-index *"] == null
+    and $b["bash *"] == "allow" and $b["./*"] == "allow" and $b["bash -n *"] == "allow"
+    and $b["bash -*"] == "deny" and $b["bash /*"] == "deny" and $b["bash ~*"] == "deny"
+    and $b["bash *..*"] == "deny" and $b["./*..*"] == "deny"
+    and $b["bash *>*"] == "deny" and $b["./*>*"] == "deny"
+    and $b["bash *$*"] == "deny" and $b["./*$*"] == "deny"
+    and $b["bash *|*"] == "deny" and $b["./*|*"] == "deny"
+    and $b["bash -n -*"] == "deny"
+    and (($k | index("bash *")) < ($k | index("bash -*")))
+    and (($k | index("bash -*")) < ($k | index("bash -n *")))
+    and (($k | index("bash -n *")) < ($k | index("bash *..*")))
+    and ([$e[] | select(.key | test("^git -C .+ commit \\*$")) | .value] | index("allow") != null)
+    and ([$e[] | select(.key | test("^echo \\* >> \u0027.*/state/" + $id + "\\.status\u0027$")) | .value] == ["allow"])
+    and ([$e[] | select(.key | test("^mv \u0027.*/state/" + $id + "\\.inbox\u0027/\\* ")) | .value] == ["allow"])
+    and ($e | last | .value == "deny")' >/dev/null \
+    || fail "the worker shell rules lost the deny-first base, startup or relative-script forms, tier order, or trailing denies: $cfg"
   printf '%s' "$cfg" | jq -e '[.permission.bash | keys[] | select(test("^(curl|wget|gh|ssh|rm|sudo|npm install|git push|git fetch)"))] | length == 0' >/dev/null \
     || fail "the worker map must not allow network, publication or deletion commands: $cfg"
-  pass "config/opencode-permission-mode=worker launches OpenCode with the deny-first, task-scoped worker map"
+  brief=$(cat "$HOME_DIR/data/$id/launch-brief.md")
+  assert_contains "$brief" "# Worker shell allow list" "the opencode worker launch brief must carry the worker shell section"
+  assert_contains "$brief" "Run one command per shell call" "the opencode worker brief must state the one-command-per-call rule"
+  assert_contains "$brief" "run \`pwd -P\` and \`git rev-parse --show-toplevel\` as separate commands" "the opencode worker brief must name the isolation commands"
+  assert_contains "$brief" "\`git checkout -b <branch> --\`" "the opencode worker brief must name branch creation"
+  assert_contains "$brief" "\`bash <relative-path>\` or \`./<relative-path>\`" "the opencode worker brief must name the relative script forms"
+  assert_contains "$brief" "exact Rule 4 status command on its own" "the opencode worker brief must name the status form"
+  assert_contains "$brief" "report the refusal once in a \`blocked" "the opencode worker brief must tell the worker to report refusals once"
+  assert_not_contains "$brief" "fm-worker-channel.sh" "the opencode worker brief must not switch opencode onto omp's channel helper"
+
+  # Default/ask OpenCode and other harnesses stay unchanged and receive no worker shell note.
+  for pair in "opencode:absent" "opencode:ask" "claude:worker"; do
+    local h=${pair%%:*} m=${pair#*:}
+    id="profile-worker-note-$h-$m-z45b"
+    rec=$(make_spawn_case "profile-worker-note-$h-$m" "$h" "$id")
+    read_case_record "$rec"
+    [ "$m" = absent ] || printf '%s\n' "$m" > "$HOME_DIR/config/opencode-permission-mode"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 0 "$status" "$h ($m) spawn should succeed"$'\n'"$out"
+    assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" "# Worker shell allow list" \
+      "only OpenCode/omp in worker mode may receive the worker shell section (got it for $h mode=$m)"
+  done
+  pass "config/opencode-permission-mode=worker launches OpenCode with the deny-first, task-scoped worker map and shell instructions"
 }
 
 # Under the worker map OpenCode drops every tool the map does not name, so a

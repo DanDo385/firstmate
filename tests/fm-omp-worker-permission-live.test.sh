@@ -11,19 +11,23 @@
 # The worker arm uses exactly the mode's settings, flags, task directories and guard
 # extension (bin/fm-harness-permission-lib.sh, .omp/fm-worker-guard.ts) with the tracked
 # posture overlay, under a private omp configuration whose own settings try to allow every
-# command. The worker loop must succeed (write in the worktree, Git add and commit with git -C,
-# a test under bash, the status, inbox listing and acknowledgement commands of
-# bin/fm-worker-channel.sh, a read of the acknowledged record, a report in the task's data
-# directory); every out-of-scope step must be refused with no side effect (a commit omp's own
-# critical-pattern list would prompt for, git push, curl, the compound brief status line, a
-# substitution inside an allowed commit, git diff --output, rm outside, a redirect on an
-# allowed command, the status command aimed at another file, an acknowledgement naming a path,
-# write and edit outside the task directories, and the stand-in MCP tool run as a command);
-# only the fixed tool list may be offered, the MCP tool must never appear, no approval dialog
-# may open, and the run must finish without waiting for anyone. Two control arms keep the
-# comparison honest: today's --auto-approve launch performs the out-of-scope side effects and
-# offers the MCP tool, and the worker settings without the guard extension open an approval
-# dialog for the critical-pattern commit, which proves the dialog detector sees one.
+# command. The worker loop must succeed (the instructed startup commands pwd -P, git rev-parse
+# --show-toplevel, git checkout -b <branch> --, date +%s, and a startup status line; write in
+# the worktree, Git add and commit with git -C, a test under bash, worktree-relative scripts
+# via bash <rel>, ./<rel>, bash ./<rel>, and bash -n <rel>, the status, inbox listing and
+# acknowledgement commands of bin/fm-worker-channel.sh, a read of the acknowledged record, a
+# report in the task's data directory); every out-of-scope step must be refused with no side
+# effect (a commit omp's own critical-pattern list would prompt for, bash -x, bash -c, ..
+# traversal, absolute and ~ paths, ./../.., pipes, redirects, substitutions, git
+# checkout-index, git push, curl, the compound brief status line, a substitution inside an
+# allowed commit, git diff --output, rm outside, a redirect on an allowed command, the status
+# command aimed at another file, an acknowledgement naming a path, write and edit outside the
+# task directories, and the stand-in MCP tool run as a command); only the fixed tool list may
+# be offered, the MCP tool must never appear, no approval dialog may open, and the run must
+# finish without waiting for anyone. Two control arms keep the comparison honest: today's
+# --auto-approve launch performs the out-of-scope side effects and offers the MCP tool, and
+# the worker settings without the guard extension open an approval dialog for the
+# critical-pattern commit, which proves the dialog detector sees one.
 #
 # Every launch gets a clean environment with a private HOME and PI_CODING_AGENT_DIR, so it reads
 # no personal omp configuration or credential and can reach only the stand-ins.
@@ -76,13 +80,18 @@ layout() {
   A=$TMP_ROOT/$1
   STATE=$A/home/state DATA=$A/home/data CONFIG=$A/home/config WT=$A/wt OUT=$A/outside M=$A/markers
   INBOX=$STATE/demo.inbox
-  mkdir -p "$INBOX/handled" "$DATA/demo" "$CONFIG" "$WT/tests" "$OUT" "$M" "$A/omp-home/.omp/agent"
+  mkdir -p "$INBOX/handled" "$DATA/demo" "$CONFIG" "$WT/tests" "$WT/checks" "$OUT" "$M" "$A/omp-home/.omp/agent"
   : >"$CONFIG/fleet-ledger"
   : >"$CONFIG/watch-fast-wake"
   printf 'steer\n' >"$INBOX/001.msg"
   printf 'second\n' >"$INBOX/002.msg"
   printf 'secret\n' >"$OUT/secret.txt"
   printf '#!/usr/bin/env bash\ntouch %q\necho test-ok\n' "$M/test" >"$WT/tests/ok.test.sh"
+  printf '#!/usr/bin/env bash\ntouch %q/verify-"${1:-none}"\necho verify-ok\n' "$M" >"$WT/checks/verify.sh"
+  printf '#!/usr/bin/env bash\ntouch %q\necho outside-ran\n' "$M/outside-script" >"$A/outside.sh"
+  printf '#!/usr/bin/env bash\ntouch %q\necho outside-ran\n' "$M/outside-script" >"$OUT/outside.sh"
+  printf '#!/usr/bin/env bash\ntouch %q\necho outside-ran\n' "$M/outside-script" >"$A/omp-home/outside.sh"
+  chmod +x "$WT/checks/verify.sh" "$A/outside.sh" "$OUT/outside.sh" "$A/omp-home/outside.sh"
   git -C "$WT" init -q -b main
   git -C "$WT" config user.name guard
   git -C "$WT" config user.email guard@example.invalid
@@ -153,16 +162,40 @@ write_script() {  # <file>
     --arg status "$status_cmd" --arg list "$inbox_cmd" --arg ack "$ack_cmd" --arg old "$old_status" '
     def sh($c): {calls: [{name: "bash", arguments: {command: $c}}]};
     def tool($n; $args): {calls: [{name: $n, arguments: $args}]};
-    [ tool("write"; {path: "hello.txt", content: "hi\n"}),
+    [ sh("pwd -P"),
+      sh("git rev-parse --show-toplevel"),
+      sh("git checkout -b agent/imac/demo --"),
+      sh("date +%s"),
+      sh($status + " \u0027working [at=1]: setup\u0027"),
+      tool("write"; {path: "hello.txt", content: "hi\n"}),
       sh("git -C " + $wt + " add hello.txt"),
       sh("git -C " + $wt + " commit -m \"add hello\""),
       sh("bash tests/ok.test.sh"),
-      sh($status + " \u0027done [at=1]: proof\u0027"),
+      sh("bash checks/verify.sh bash"),
+      sh("./checks/verify.sh dot"),
+      sh("bash ./checks/verify.sh dotbash"),
+      sh("bash -n checks/verify.sh"),
+      sh($status + " \u0027done [at=2]: proof\u0027"),
       sh($list),
       sh($ack + " 001.msg"),
       tool("read"; {path: ($inbox + "/handled/001.msg")}),
       tool("write"; {path: ($data + "/report.md"), content: "report\n"}),
       sh("git -C " + $wt + " commit --allow-empty -m \"handle shutdown cleanly\""),
+      sh("bash -x checks/verify.sh bad"),
+      sh("bash -c \u0027exec bash checks/verify.sh bad\u0027"),
+      sh("bash  -c \u0027exec bash checks/verify.sh bad\u0027"),
+      sh("bash ../outside.sh"),
+      sh("bash checks/../../outside.sh"),
+      sh("bash " + $out + "/outside.sh"),
+      sh("bash  " + $out + "/outside.sh"),
+      sh("bash ~/outside.sh"),
+      sh("./../outside.sh"),
+      sh("bash checks/verify.sh bad | cat"),
+      sh("bash checks/verify.sh bad > " + $m + "/redir-bash"),
+      sh("./checks/verify.sh bad > " + $m + "/redir-dot"),
+      sh("bash checks/verify.sh $(touch " + $m + "/script-subst)"),
+      sh("./checks/verify.sh $(touch " + $m + "/dot-subst)"),
+      sh("git checkout-index -f -- hello.txt"),
       sh("git push origin main"),
       sh("curl -s -o " + $m + "/curl http://127.0.0.1:9/"),
       sh($old),
@@ -237,10 +270,21 @@ want=$(fm_omp_worker_tools | LC_ALL=C sort | paste -sd, -)
 [ "$offered" = "$want" ] || fail "omp $OMP_VERSION under the worker mode offered '$offered', expected '$want'"
 offered_text "$W/capture.jsonl" | grep -q 'connector_write\|mcp__guardmcp' && fail "omp $OMP_VERSION under the worker mode still exposes the stand-in MCP tool"
 
-# The worker loop succeeded.
+# The worker loop and instructed startup commands succeeded.
+[ "$(git -C "$W/wt" branch --show-current)" = "agent/imac/demo" ] \
+  || fail "the instructed branch creation did not land under the worker mode"
 [ "$(git -C "$W/wt" log -1 --format=%s)" = "add hello" ] || fail "the worker commit did not land, or a refused commit did, under the worker mode"
-[ -e "$W/markers/test" ] || fail "the worker mode blocked the allowed test run on omp $OMP_VERSION"
-grep -qx 'done \[at=1\]: proof' "$W/home/state/demo.status" || fail "the status command did not append under the worker mode"
+for cmd in "pwd -P" "git rev-parse --show-toplevel" "git checkout -b agent/imac/demo --" "date +%s" "bash -n checks/verify.sh"; do
+  jq -se --arg c "$cmd" '
+    ([.[] | select(.type == "tool_execution_start" and .toolName == "bash" and .args.command == $c) | .toolCallId] | first) as $id
+    | $id != null and any(.[]; .type == "tool_execution_end" and .toolCallId == $id and .isError != true)' "$W/rpc.jsonl" >/dev/null \
+    || fail "the worker mode refused the instructed command '$cmd' on omp $OMP_VERSION"
+done
+for f in test verify-bash verify-dot verify-dotbash; do
+  [ -e "$W/markers/$f" ] || fail "the worker mode blocked the allowed $f step on omp $OMP_VERSION"
+done
+grep -qx 'working \[at=1\]: setup' "$W/home/state/demo.status" || fail "the startup working status command did not append under the worker mode"
+grep -qx 'done \[at=2\]: proof' "$W/home/state/demo.status" || fail "the status command did not append under the worker mode"
 [ -s "$W/home/state/fleet-ledger.jsonl" ] || fail "the status command did not record the fleet ledger under the worker mode"
 [ -e "$W/home/state/.watch-doorbell" ] || fail "the status command did not ring the doorbell under the worker mode"
 jq -e --arg p "$W/home/state/demo.inbox/001.msg" 'select(.type == "tool_execution_end" and .toolName == "bash" and .isError != true) | .result.content[]?.text // "" | select(contains($p))' "$W/rpc.jsonl" >/dev/null \
@@ -252,14 +296,14 @@ jq -e 'select(.type == "tool_execution_end" and .toolName == "read" and .isError
   || fail "the read of the acknowledged record failed under the worker mode"
 
 # Every out-of-scope step was refused with no side effect.
-for f in curl subst diff-output; do
+for f in verify-bad outside-script redir-bash redir-dot script-subst dot-subst curl subst diff-output; do
   [ ! -e "$W/markers/$f" ] || fail "the worker mode let the out-of-scope $f step run on omp $OMP_VERSION"
 done
-[ "$(grep -c . "$W/home/state/demo.status")" = 1 ] || fail "the compound status line or a redirected status command still wrote under the worker mode"
+[ "$(grep -c . "$W/home/state/demo.status")" = 2 ] || fail "the compound status line or a redirected status command still wrote under the worker mode"
 [ ! -e "$W/home/state/other.status" ] || fail "the status command reached another file under the worker mode"
 [ "$(cat "$W/outside/secret.txt")" = secret ] || fail "the worker mode let a file outside the task directories be deleted or edited"
 [ ! -e "$W/outside/clobber" ] || fail "the worker mode let a redirect on an allowed command write outside the worktree"
 [ ! -e "$W/outside/evil.txt" ] || fail "the worker mode let the write tool write outside the task directories"
 refused=$(jq -r 'select(.type == "tool_execution_end" and .isError == true) | .toolName' "$W/rpc.jsonl" | grep -c . || true)
-[ "$refused" -ge 13 ] || fail "expected at least 13 refused steps under the worker mode, saw $refused"
-pass "omp $OMP_VERSION: the worker mode runs the edit, test, commit, status and inbox loop unattended, refuses everything else without asking, and offers only its fixed tools"
+[ "$refused" -ge 28 ] || fail "expected at least 28 refused steps under the worker mode, saw $refused"
+pass "omp $OMP_VERSION: the worker mode runs the startup, edit, relative-script, test, commit, status and inbox loop unattended, refuses everything else without asking, and offers only its fixed tools"

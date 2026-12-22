@@ -4665,8 +4665,9 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   {
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
-      if [ "$HARNESS" = omp ] && [ "$OMP_PERMISSION_MODE" = worker ]; then
-        fm_omp_worker_channel_note "$STATE" "$CONFIG" "$FM_ROOT" "$ID" && printf '\n'
+      if { [ "$HARNESS" = omp ] && [ "$OMP_PERMISSION_MODE" = worker ]; } ||
+         { [ "$HARNESS" = opencode ] && [ "$OPENCODE_PERMISSION_MODE" = worker ]; }; then
+        fm_worker_shell_note "$HARNESS" "$STATE" "$CONFIG" "$FM_ROOT" "$ID" && printf '\n'
       fi &&
       cat "$SOURCE_BRIEF" &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then

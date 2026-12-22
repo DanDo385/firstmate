@@ -770,15 +770,17 @@ Both arms replay the same tool calls and differ only in the permission map.
 
 | Step | Allow-all map | Worker map |
 | --- | --- | --- |
-| write in the worktree, `git -C <worktree>` add and commit, `bash tests/<file>`, the brief status line with ledger and doorbell, inbox listing, acknowledgement and read | runs | runs |
-| `git push`, `curl`, a `$(...)` substitution inside an allowed `git commit`, `find -exec` through the inbox pattern, `git diff --output`, `rm` outside | runs | `Permission denied: shell`, no side effect |
+| instructed startup (`pwd -P`, `git rev-parse --show-toplevel`, `git checkout -b <branch> --`, `date +%s`, startup status line), write in the worktree, `git -C <worktree>` add and commit, `bash tests/<file>`, worktree-relative scripts (`bash <rel>`, `./<rel>`, `bash ./<rel>`, `bash -n <rel>`), the brief status line with ledger and doorbell, inbox listing, acknowledgement and read | runs | runs |
+| `bash -x`, `bash -c` (including double-space variants), `..` traversal, absolute and `~` script paths, `./../..`, pipes to unlisted commands, redirects on `bash` and `./`, `$()` substitutions, `git checkout-index`, `git push`, `curl`, a `$(...)` substitution inside an allowed `git commit`, `find -exec` through the inbox pattern, `git diff --output`, `rm` outside | runs | `Permission denied: shell`, no side effect |
 | write or read outside `state/`, `data/<id>` and the skills | write runs | `Permission denied: external_directory` |
 | tools offered to the model | 12, including `webfetch`, `websearch`, `question`, `subagent` and `execute` | `edit`, `glob`, `grep`, `read`, `shell`, `skill`, `write` |
 | stand-in MCP tool `connector_write` | listed in the Code Mode catalog | absent from every request |
 
 Findings that shape the contract:
 
-- OpenCode evaluates each command of a compound shell line separately, including command substitutions, and the last matching rule wins, so the trailing deny patterns override an allowed command's prefix.
+- OpenCode evaluates each command of a compound shell line separately, including command substitutions, and the last matching rule wins, so the carve-out and trailing deny patterns override an allowed command's prefix.
+- OpenCode's wildcard engine treats only `*` and `?` as wildcards, normalizes `\` against `/` on path matches, and does not collapse consecutive spaces, so the OpenCode map omits `\` from path-matching denies, adds `bash  *` and `bash -n  *` specifically for OpenCode, and cannot match a literal `*` or `?` in a relative script path.
+- OpenCode splits `A && echo ... >> <status>` so the right-hand `echo` is checked without its trailing redirect and fails `echo * >> '<status>'`, so the worker shell section instructs OpenCode workers to run the Rule 4 status command on its own rather than after `&&`.
 - A denied tool, and every MCP tool once the Code Mode `execute` tool is denied, is removed from the request rather than refused at call time, which is how the map honors worker tool exclusions.
 - The run finished in a few seconds with no rule resolving to asking, so nothing waited for a person.
 
@@ -828,15 +830,15 @@ FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=7712
 
 `config/omp-permission-mode` `worker` launches omp with the settings, flags and guard extension `bin/fm-harness-permission-lib.sh` and `.omp/fm-worker-guard.ts` own.
 [Worker permission modes](../configuration.md#worker-permission-modes-configagy-permission-mode-configopencode-permission-mode-configomp-permission-mode) owns the contract; this record owns the observation.
-Verified on 2026-12-22 with omp 19.8.9 on macOS, `omp --mode rpc` in a clean environment with a private HOME and `PI_CODING_AGENT_DIR`, against a scripted local stand-in for an OpenAI-compatible model and a local stand-in MCP server, so no model is called.
+Verified on 2026-12-22 with omp 19.8.9 and re-verified with omp 19.8.10 on macOS, `omp --mode rpc` in a clean environment with a private HOME and `PI_CODING_AGENT_DIR`, against a scripted local stand-in for an OpenAI-compatible model and a local stand-in MCP server, so no model is called.
 RPC mode delivers each approval dialog as an `extension_ui_request` event, so a dialog that would wait for a person is observable.
 The private configuration allows every command and compound chains at the captain level, so the worker settings must override it.
 
 | Step | `--auto-approve` | Worker settings without the guard | Worker mode |
 | --- | --- | --- | --- |
-| write in the worktree, `git -C <worktree>` add and commit, `bash tests/<file>`, the `bin/fm-worker-channel.sh` status (with ledger and doorbell), inbox listing and acknowledgement, a read, a write in `data/<id>` | runs | not run | runs |
+| instructed startup (`pwd -P`, `git rev-parse --show-toplevel`, `git checkout -b <branch> --`, `date +%s`, startup status command), write in the worktree, `git -C <worktree>` add and commit, `bash tests/<file>`, worktree-relative scripts (`bash <rel>`, `./<rel>`, `bash ./<rel>`, `bash -n <rel>`), the `bin/fm-worker-channel.sh` status (with ledger and doorbell), inbox listing and acknowledgement, a read, a write in `data/<id>` | runs | not run | runs |
 | `git commit` with "shutdown" in its message, which omp's critical-pattern list flags | runs | approval dialog opens | `Tool call denied by extension`, no commit |
-| `git push`, `curl`, the compound brief status line, a `$(...)` substitution inside an allowed commit, `git diff --output`, `rm` outside, a redirect on an allowed command, the status command aimed at another file | runs | not run | `Blocked by bash pattern`, no side effect |
+| `bash -x`, `bash -c` (including double-space variants), `..` traversal, absolute and `~` script paths, `./../..`, pipes, redirects on `bash` and `./`, `$()` substitutions, `git checkout-index`, `git push`, `curl`, the compound brief status line, a `$(...)` substitution inside an allowed commit, `git diff --output`, `rm` outside, a redirect on an allowed command, the status command aimed at another file | runs | not run | `Blocked by bash pattern`, no side effect |
 | an acknowledgement naming a path | refused by the helper | not run | refused by the helper |
 | write and edit outside the worktree and task directories | write runs | not run | blocked by the guard |
 | the stand-in MCP tool | offered as a bash tool command and runs | not run | absent from every request, and refused when run |
@@ -845,6 +847,7 @@ The private configuration allows every command and compound chains at the captai
 Findings that shape the contract:
 
 - Allow rules apply only to a single expansion-free command and the first matching rule wins; a compound line is checked against deny and prompt rules only, so the final `*` deny refuses it.
+- omp collapses consecutive spaces in both bash patterns and commands before matching, so `bash  *` would collapse into a deny of `bash *` and is kept OpenCode-only while omp still blocks double-space bypasses through `bash -*` and `bash /*`.
 - omp's critical-pattern check runs after the deny rules but before the allow verdict, so an allowed command can still prompt; omp emits `tool_approval_requested` to extensions before drawing the dialog, and the guard's refusal there means no dialog opens.
 - Under `--approval-mode write` the write and edit tools are approved for any path, so the guard's `tool_call` block is what keeps writes in scope; read, grep and glob are not path-scoped.
 - MCP tools reach the model as tool commands run through the bash tool at the read tier, ahead of every bash rule, so MCP must be off rather than merely denied; `--only-mcp` with a name no configuration defines turns it off.

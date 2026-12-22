@@ -333,11 +333,27 @@ test_spawn_permission_mode_worker_scopes_the_launch() {
     and (.[0].approval == "deny") and ([.[] | select(.match == "*>*")] == [{match: "*>*", approval: "deny"}])' "$settings" >/dev/null \
     || fail "the omp shell rules must start with denies, end in a deny of everything, deny redirects, and never prompt: $(cat "$settings")"
   jq -e --arg wt "$WT_DIR" '.bash.patterns as $p
+    | ($p | map(.match)) as $m
     | ([$p[] | select(.match == "git -C " + $wt + " commit *") | .approval] == ["allow"])
+    and ([$p[] | select(.match == "pwd -P") | .approval] == ["allow"])
+    and ([$p[] | select(.match == "bash *") | .approval] == ["allow"])
+    and ([$p[] | select(.match == "./*") | .approval] == ["allow"])
+    and ([$p[] | select(.match == "bash -n *") | .approval] == ["allow"])
+    and ([$p[] | select(.match == "bash -*") | .approval] == ["deny"])
+    and ([$p[] | select(.match == "bash /*") | .approval] == ["deny"])
+    and ([$p[] | select(.match == "bash ~*") | .approval] == ["deny"])
+    and ([$p[] | select(.match == "bash *..*") | .approval] == ["deny"])
+    and ([$p[] | select(.match == "./*..*") | .approval] == ["deny"])
+    and (($m | index("bash *..*")) < ($m | index("bash -n *")))
+    and (($m | index("bash -n *")) < ($m | index("bash -*")))
+    and (($m | index("bash -*")) < ($m | index("bash *")))
     and ([$p[] | select(.match | test("^(curl|wget|gh|ssh|rm|sudo|git push|git fetch)")) | select(.approval == "allow")] | length == 0)' "$settings" >/dev/null \
-    || fail "the omp shell rules must allow this task's Git and nothing that publishes, fetches or deletes: $(cat "$settings")"
+    || fail "the omp shell rules lost startup/relative-script forms, tier order, or the deny bounds: $(cat "$settings")"
   brief="$HOME_DIR/data/$id/launch-brief.md"
-  grep -qx '# omp worker channel' "$brief" || fail "the omp worker launch brief must carry the one-command channel"
+  grep -qx '# Worker shell allow list' "$brief" || fail "the omp worker launch brief must carry the worker shell section"
+  assert_contains "$(cat "$brief")" "run \`pwd -P\` and \`git rev-parse --show-toplevel\` as separate commands" "the omp worker brief must name the isolation commands"
+  assert_contains "$(cat "$brief")" "\`bash <relative-path>\` or \`./<relative-path>\`" "the omp worker brief must name the relative script forms"
+  assert_contains "$(cat "$brief")" "report the refusal once in a \`blocked" "the omp worker brief must tell the worker to report refusals once"
   status_cmd=$(sed -n "s/^- Report status: \`\\(.*\\) '{state} \\[at=<epoch>\\]: {one short line}'\`\$/\\1/p" "$brief")
   [ "$status_cmd" = "'$ROOT/bin/fm-worker-channel.sh' status '$HOME_DIR/config' '$state/$id.status'" ] \
     || fail "the brief's status command must name this task's files, got '$status_cmd'"
@@ -353,11 +369,11 @@ test_spawn_permission_mode_worker_scopes_the_launch() {
   read_case_record "$rec"
   out=$(run_scout_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" omp-perm-default-q12 "$PROJ_DIR" --harness omp --model openai-codex/gpt-6-astra)
   expect_code 0 $? "omp default spawn should succeed: $out"
-  assert_not_contains "$(cat "$HOME_DIR/data/omp-perm-default-q12/launch-brief.md")" "# omp worker channel" \
-    "only an omp worker under the worker mode is told to use the one-command channel"
+  assert_not_contains "$(cat "$HOME_DIR/data/omp-perm-default-q12/launch-brief.md")" "# Worker shell allow list" \
+    "only an omp worker under the worker mode receives the worker shell section"
   assert_not_contains "$(cat "$LAUNCH_LOG")" "FM_OMP_WORKER_ROOTS" "the default omp launch must not carry the worker guard directories"
   assert_absent "$HOME_DIR/state/omp-perm-default-q12.omp-worker.yml" "the default omp launch must not write worker settings"
-  pass "fm-spawn: config/omp-permission-mode=worker launches omp with the task-scoped, never-asking worker settings and channel"
+  pass "fm-spawn: config/omp-permission-mode=worker launches omp with the task-scoped, never-asking worker settings and shell instructions"
 }
 
 # Under the worker mode omp offers only its fixed tool list and no MCP server,
