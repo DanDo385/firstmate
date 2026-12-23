@@ -390,11 +390,13 @@ test_cursor_marker_outranks_inherited_claudecode() {
   # The ordering is a marker-layer tiebreak, not a licence to overrule the
   # process tree: with a real cursor-agent ancestor the two agree, and with a
   # real claude ancestor the retained cursor marker loses.
-  local tree_dir
+  local tree_dir np_bash
   tree_dir="$TMP_ROOT/marker-ordering-trees"
   mkdir -p "$tree_dir"
-  cp "$(command -v bash)" "$tree_dir/cursor-agent"
-  cp "$(command -v bash)" "$tree_dir/claude"
+  np_bash=$(fm_test_nonplatform_binary "$(command -v bash)" "$tree_dir") \
+    || fail "could not prepare nonplatform bash binary"
+  cp "$np_bash" "$tree_dir/cursor-agent"
+  cp "$np_bash" "$tree_dir/claude"
   out=$(env -u CLAUDECODE "$tree_dir/cursor-agent" -c \
     "r=\$(CURSOR_AGENT=1 \"$HARNESS\"); printf '%s' \"\$r\"")
   [ "$out" = cursor ] || fail "a real cursor-agent ancestor must detect cursor, got '$out'"

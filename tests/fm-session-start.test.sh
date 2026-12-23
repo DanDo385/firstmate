@@ -2457,7 +2457,10 @@ EOF
   printf '# Firstmate\n' > "$root/AGENTS.md"
   ln -s "$ROOT/bin" "$root/bin"
   mkdir -p "$w/vendor"
-  cp "$(command -v bash)" "$w/vendor/codex"
+  local np_bash
+  np_bash=$(fm_test_nonplatform_binary "$(command -v bash)" "$w") \
+    || fail "could not prepare nonplatform bash binary"
+  cp "$np_bash" "$w/vendor/codex"
   codex="$w/vendor/codex"
   hook=$(jq -er '.hooks.SessionStart[0].hooks[0].command' "$ROOT/.codex/hooks.json") \
     || fail "the tracked Codex SessionStart hook command could not be read"

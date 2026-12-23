@@ -122,7 +122,10 @@ esac
 exit 0
 SH
   chmod +x "$fakebin/tmux"
-  cp "$(command -v bash)" "$fakebin/muse-bin-test-version"
+  local np_bash
+  np_bash=$(fm_test_nonplatform_binary "$(command -v bash)" "$TMP_ROOT") \
+    || fail "could not prepare nonplatform bash binary"
+  cp "$np_bash" "$fakebin/muse-bin-test-version"
   cat > "$fakebin/muse" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -195,11 +198,13 @@ run_muse_spawn() {  # <home> <proj> <wt> <fakebin> <id> [extra args...]
 # name the walk is supposed to find. Real muse keeps its TUI process alive and
 # runs tools as children, so forcing a fork is what reproduces that shape.
 test_detects_versioned_process_ancestor() {
-  local dir bin out
+  local dir bin out np_bash
   dir="$TMP_ROOT/detect"
   mkdir -p "$dir"
+  np_bash=$(fm_test_nonplatform_binary "$(command -v bash)" "$dir") \
+    || fail "could not prepare nonplatform bash binary"
   for bin in muse-bin-0.1.0-R708.1 muse-bin-9.9.9-RZZZ.9 muse; do
-    cp "$(command -v bash)" "$dir/$bin"
+    cp "$np_bash" "$dir/$bin"
     out=$(env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
       -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI \
       "$dir/$bin" -c "r=\$(\"$HARNESS\"); printf '%s' \"\$r\"")
@@ -211,11 +216,13 @@ test_detects_versioned_process_ancestor() {
 # The match must be anchored: an unrelated command whose name merely CONTAINS
 # muse is a different program and must not be claimed by this adapter.
 test_detection_is_anchored() {
-  local dir bin out
+  local dir bin out np_bash
   dir="$TMP_ROOT/detect-neg"
   mkdir -p "$dir"
+  np_bash=$(fm_test_nonplatform_binary "$(command -v bash)" "$dir") \
+    || fail "could not prepare nonplatform bash binary"
   for bin in musescore amuse notmuse-bin muse-binary muse-bind; do
-    cp "$(command -v bash)" "$dir/$bin"
+    cp "$np_bash" "$dir/$bin"
     out=$(env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
       -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI \
       "$dir/$bin" -c "r=\$(\"$HARNESS\"); printf '%s' \"\$r\"")
