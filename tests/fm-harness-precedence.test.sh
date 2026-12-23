@@ -121,9 +121,10 @@ with_blind_ancestry() {  # <fakebin> [VAR=VAL ...]
 }
 
 named_bin() {  # <dir> <name>
-  local np_bash
-  mkdir -p "$1"
-  np_bash=$(fm_test_nonplatform_binary "$(command -v bash)" "$TMP_ROOT") || return 1
+  local np_bash np_dir
+  np_dir="$1/.np-$2"
+  mkdir -p "$1" "$np_dir"
+  np_bash=$(fm_test_nonplatform_binary "$(command -v bash)" "$np_dir") || return 1
   cp "$np_bash" "$1/$2"
   printf '%s\n' "$1/$2"
 }

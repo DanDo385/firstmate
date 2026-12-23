@@ -123,7 +123,7 @@ exit 0
 SH
   chmod +x "$fakebin/tmux"
   local np_bash
-  np_bash=$(fm_test_nonplatform_binary "$(command -v bash)" "$TMP_ROOT") \
+  np_bash=$(fm_test_nonplatform_binary "$(command -v bash)" "$(dirname "$fakebin")") \
     || fail "could not prepare nonplatform bash binary"
   cp "$np_bash" "$fakebin/muse-bin-test-version"
   cat > "$fakebin/muse" <<'SH'
