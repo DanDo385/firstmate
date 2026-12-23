@@ -932,8 +932,79 @@ test_herdr_agy_structural_idle_proof() {
   pass "herdr agy structural idle requires both native idle and proven empty composer, and busy/contradicting signals win"
 }
 
+test_herdr_agy_feedback_survey_structural_idle() {
+  local state survey with_tasks changed_rating changed_question out comp caps
+  state=$(new_state_dir herdr-agy-survey-idle)
+  survey=$(cat "$ROOT/tests/fixtures/agy-1.6.1-survey/survey.ansi")
+  with_tasks=$(printf '%s\n' "$survey" | sed '$s/? for shortcuts/? for shortcuts · 1 task(s) · \/tasks/')
+  changed_rating=$(printf '%s\n' "$survey" | sed 's/\[0\] Skip/[0] Later/')
+  changed_question=$(printf '%s\n' "$survey" | sed 's/Help us improve:/Tell us more:/')
+  caps=$(printf 'styled=1\ncursor=0\nidentity=1\ncortex=ask')
+
+  # Run in a subshell that sources fm-composer-lib.sh alongside fm-busy-lib.sh
+  # so we exercise the real fm_composer_agy_feedback_survey and verify the
+  # composer verdict itself stays non-empty (unknown).
+  (
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-composer-lib.sh"
+    comp=$(fm_composer_classify_screen "$caps" "$survey" '' $'agy\tidle')
+    [ "$comp" = unknown ] || fail "survey composer verdict must stay unknown (not empty), got '$comp'"
+
+    FAKE_NATIVE=idle
+    FAKE_AGY_ID=$'agy\tidle'
+    FAKE_SCREEN=$survey
+    # shellcheck disable=SC2329 # invoked indirectly through fm_busy_classify
+    fm_backend_busy_state() { printf '%s' "$FAKE_NATIVE"; }
+    # shellcheck disable=SC2329 # invoked indirectly through fm_busy_classify
+    fm_backend_composer_state() { printf 'unknown'; }
+    # shellcheck disable=SC2329 # invoked indirectly through fm_busy_classify
+    fm_backend_herdr_composer_identity() { printf '%s' "$FAKE_AGY_ID"; }
+    # shellcheck disable=SC2329 # invoked indirectly through fm_busy_classify
+    fm_backend_herdr_visible_capture() { printf '%s' "$FAKE_SCREEN"; }
+
+    out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "$survey")
+    [ "$out" = "idle herdr-agy-idle" ] \
+      || fail "real agy feedback survey under native idle must classify idle herdr-agy-idle, got '$out'"
+    FAKE_AGY_ID=$'agy\tdone'
+    out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "$survey")
+    [ "$out" = "idle herdr-agy-idle" ] \
+      || fail "real agy feedback survey under agy done identity must classify idle herdr-agy-idle, got '$out'"
+
+    # Native working (busy) must NOT read idle.
+    FAKE_AGY_ID=$'agy\tidle'
+    FAKE_NATIVE=busy
+    out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "$survey")
+    [ "$out" = "busy herdr-native" ] \
+      || fail "survey screen with native busy must classify busy herdr-native, got '$out'"
+    FAKE_NATIVE=idle
+    FAKE_AGY_ID=$'agy\tworking'
+    out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "$survey")
+    [ "$out" = "unknown agy-regex" ] \
+      || fail "survey screen with agy working identity must stay unknown agy-regex, got '$out'"
+
+    # Background task badge on the survey status row must NOT read idle.
+    FAKE_AGY_ID=$'agy\tidle'
+    FAKE_SCREEN=$with_tasks
+    out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "$with_tasks")
+    [ "$out" = "unknown agy-regex" ] \
+      || fail "survey screen with task badge must stay unknown agy-regex, got '$out'"
+
+    # Changed survey rating or question line must NOT read idle.
+    FAKE_SCREEN=$changed_rating
+    out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "$changed_rating")
+    [ "$out" = "unknown agy-regex" ] \
+      || fail "survey screen with changed rating line must stay unknown agy-regex, got '$out'"
+    FAKE_SCREEN=$changed_question
+    out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "$changed_question")
+    [ "$out" = "unknown agy-regex" ] \
+      || fail "survey screen with changed question line must stay unknown agy-regex, got '$out'"
+  ) || exit 1
+  pass "herdr agy feedback survey classifies idle only on exact survey with native idle and no task badge, while composer stays unknown"
+}
+
 test_herdr_native_busy_only
 test_herdr_agy_structural_idle_proof
+test_herdr_agy_feedback_survey_structural_idle
 test_tern_native_busy_only
 test_record_read_leaves_caller_shell_intact
 test_boolean_view_never_promotes_unknown

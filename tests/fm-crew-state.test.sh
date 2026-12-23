@@ -7323,7 +7323,92 @@ SH
   pass "herdr agy local-only ship passes the existing done gate via structural idle proof and latches local_done_head"
 }
 
+test_herdr_agy_survey_local_only_done_latches_head() {
+  command -v jq >/dev/null 2>&1 || { pass "herdr agy survey local-only done skipped without jq"; return; }
+  reset_fakes
+  local d sha out comp survey
+  survey="$ROOT/tests/fixtures/agy-1.6.1-survey/survey.ansi"
+  d=$(new_case herdr-agy-survey-done)
+  make_repo_on_branch "$d/wt" fm/agysurvey
+  git -C "$d/wt" commit -q --allow-empty -m 'finished agy fix with survey'
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  make_fakebin "$d" >/dev/null
+  cat > "$d/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  status)
+    [ "${2:-}" = --json ] && {
+      printf '{"client":{"version":"0.9.3","protocol":22},"server":{"running":true,"compatible":true}}\n'
+      exit 0
+    } ;;
+  server) exit 0 ;;
+  pane)
+    case "${2:-}" in
+      read)
+        cat "$FM_FAKE_AGY_SCREEN_FILE"
+        exit 0 ;;
+      get)
+        printf '{"result":{"pane":{"pane_id":"%s"}}}\n' "${3:-}"
+        exit 0 ;;
+      process-info)
+        pane=""; args=("$@"); for ((i=0; i<${#args[@]}; i++)); do [ "${args[$i]}" = --pane ] && pane=${args[$((i+1))]:-}; done
+        printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":%s,"foreground_process_group_id":424242,"foreground_processes":[{"pid":424242,"name":"agy","argv0":"agy"}]}}}\n' "$pane" "$PPID"
+        exit 0 ;;
+    esac ;;
+  agent)
+    case "${2:-}" in
+      get)
+        printf '{"result":{"agent":{"agent":"agy","agent_status":"%s"}}}\n' "${FM_FAKE_HERDR_AGENT_STATUS:-idle}"
+        exit 0 ;;
+    esac ;;
+esac
+exit 0
+SH
+  chmod +x "$d/fakebin/herdr"
+  fm_write_meta "$d/state/agysurvey.meta" "window=default:w1:p2" "worktree=$d/wt" "project=$d/wt" \
+    "kind=ship" "mode=local-only" "backend=herdr" "harness=agy"
+  printf 'done: ready in branch fm/agysurvey\n' > "$d/state/agysurvey.status"
+
+  # Composer verdict on the real survey screen must stay unknown (not empty).
+  comp=$(PATH="$d/fakebin:$PATH" FM_FAKE_HERDR_AGENT_STATUS=idle FM_FAKE_AGY_SCREEN_FILE="$survey" \
+    bash -c '. "$1/bin/fm-backend.sh"; fm_backend_composer_state herdr default:w1:p2' _ "$ROOT")
+  [ "$comp" = unknown ] || fail "composer verdict on real agy survey must stay unknown, got '$comp'"
+
+  # 1. Native working over the survey screen -> working, never latches local_done_head.
+  out=$(FM_FAKE_HERDR_AGENT_STATUS=working FM_FAKE_AGY_SCREEN_FILE="$survey" run_crew_state "$d" agysurvey)
+  assert_contains "$out" "state: working" "survey screen with native working must report working"
+  ! grep -q '^local_done_head=' "$d/state/agysurvey.meta" \
+    || fail "local_done_head must not latch while native status is working"
+
+  # 2. Survey with background task badge -> unknown, never latches local_done_head.
+  sed '$s/? for shortcuts/? for shortcuts · 1 task(s) · \/tasks/' "$survey" > "$d/survey-tasks.ansi"
+  out=$(FM_FAKE_HERDR_AGENT_STATUS=idle FM_FAKE_AGY_SCREEN_FILE="$d/survey-tasks.ansi" run_crew_state "$d" agysurvey)
+  assert_contains "$out" "state: unknown" "survey screen with task badge must stay unknown"
+  assert_contains "$out" "unknown agy-regex" "survey screen with task badge must report unknown agy-regex"
+  ! grep -q '^local_done_head=' "$d/state/agysurvey.meta" \
+    || fail "local_done_head must not latch when survey carries a task badge"
+
+  # 3. Changed survey line -> unknown, never latches local_done_head.
+  sed 's/\[0\] Skip/[0] Later/' "$survey" > "$d/survey-changed.ansi"
+  out=$(FM_FAKE_HERDR_AGENT_STATUS=idle FM_FAKE_AGY_SCREEN_FILE="$d/survey-changed.ansi" run_crew_state "$d" agysurvey)
+  assert_contains "$out" "state: unknown" "changed survey screen must stay unknown"
+  assert_contains "$out" "unknown agy-regex" "changed survey screen must report unknown agy-regex"
+  ! grep -q '^local_done_head=' "$d/state/agysurvey.meta" \
+    || fail "local_done_head must not latch when a survey line changed"
+
+  # 4. Exact real survey screen + Herdr native idle -> done + latches local_done_head.
+  out=$(FM_FAKE_HERDR_AGENT_STATUS=idle FM_FAKE_AGY_SCREEN_FILE="$survey" run_crew_state "$d" agysurvey)
+  assert_contains "$out" "state: done" "idle agy with exact feedback survey must read done"
+  assert_contains "$out" "source: status-log" "done verdict must come from status-log"
+  [ "$(grep '^local_done_head=' "$d/state/agysurvey.meta")" = "local_done_head=$sha" ] \
+    || fail "idle agy with feedback survey must latch local_done_head=$sha: $(cat "$d/state/agysurvey.meta")"
+
+  pass "herdr agy feedback survey with native idle passes the existing done gate and latches local_done_head while composer stays unknown"
+}
+
 test_legacy_conflicting_run_records_report_unknown
 test_herdr_agy_local_only_done_latches_head_through_existing_gate
+test_herdr_agy_survey_local_only_done_latches_head
 
 echo "all fm-crew-state tests passed"
