@@ -1961,5 +1961,252 @@ test_failed_lock_write_removes_new_sidecar_when_none_existed
 test_verified_reclaim_keeps_new_sidecar
 test_reanchor_keeps_task_leases_live
 test_reanchor_keeps_autoarm_midturn_healthy
+# Codex's shared app-server daemon (`codex app-server ... --managed-daemon`,
+# `--listen unix://`, `app-server daemon pid-update-loop`) outlives the
+# interactive session that started it. It must never match as a lock owner,
+# while per-session stdio app-servers (`--stdio`, `--listen stdio://`, or bare
+# `app-server`) keep matching.
+test_codex_shared_daemon_classification() {
+  local dir fakebin got
+  dir="$TMP_ROOT/codex-shared-daemon-unit"
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/state"
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    -eo) exit 0 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field" in
+  810:comm=) printf '%s\n' /Users/tester/.codex/packages/app-server-daemon/releases/0.180.0/bin/codex ;;
+  810:args=) printf '%s\n' '/Users/tester/.codex/packages/app-server-daemon/releases/0.180.0/bin/codex app-server --listen unix:// --analytics-default-enabled --managed-daemon' ;;
+  810:ppid=) printf '%s\n' 710 ;;
+  811:comm=) printf '%s\n' codex ;;
+  811:args=) printf '%s\n' 'codex app-server daemon pid-update-loop' ;;
+  811:ppid=) printf '%s\n' 1 ;;
+  812:comm=) printf '%s\n' codex ;;
+  812:args=) printf '%s\n' 'codex app-server --listen ws://127.0.0.1:8765' ;;
+  812:ppid=) printf '%s\n' 1 ;;
+  813:comm=) printf '%s\n' codex ;;
+  813:args=) printf '%s\n' 'codex app-server --stdio' ;;
+  813:ppid=) printf '%s\n' 1 ;;
+  814:comm=) printf '%s\n' codex ;;
+  814:args=) printf '%s\n' 'codex app-server --listen stdio://' ;;
+  814:ppid=) printf '%s\n' 1 ;;
+  710:comm=) printf '%s\n' codex ;;
+  710:args=) printf '%s\n' 'codex --resume abc' ;;
+  710:ppid=) printf '%s\n' 1 ;;
+  *:comm=) printf '%s\n' bash ;;
+  *:args=) printf '%s\n' 'bash /repo/bin/fm-lock.sh' ;;
+  *:ppid=) printf '%s\n' 810 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  for dpid in 810 811 812; do
+    if lib_eval "$fakebin" "fm_harness_pid_alive $dpid"; then
+      fail "shared codex daemon pid $dpid must NOT be recognized as a session owner"
+    fi
+  done
+  for spid in 710 813 814; do
+    lib_eval "$fakebin" "fm_harness_pid_alive $spid" \
+      || fail "interactive/stdio codex pid $spid must still be recognized as a session owner"
+  done
+  got=$(lib_eval "$fakebin" 'fm_harness_ancestry_pid') \
+    || fail "ancestry through a managed daemon must resolve the interactive codex session"
+  [ "$got" = 710 ] \
+    || fail "ancestry through a managed daemon resolved '$got', expected interactive codex pid 710"
+  printf '810\n' > "$dir/state/.lock"
+  got=$(lib_eval "$fakebin" "fm_session_lock_inspect '$dir/state'; printf '%s|%s' \"\$FM_LOCK_INSPECT_STATE\" \"\$FM_LOCK_INSPECT_LIVE_HARNESS\"")
+  [ "$got" = 'unknown|false' ] \
+    || fail "a lock naming a shared codex daemon must inspect as non-harness (reclaimable), got '$got'"
+  pass "session-lock: codex shared app-server daemons never hold locks while stdio and interactive codex still match"
+}
+
+# Real stand-in process E2E for Codex's shared app-server daemon:
+# 1. Interactive session S1 spawns a shared daemon D (`codex app-server
+#    --listen unix:// --analytics-default-enabled --managed-daemon`) that
+#    outlives S1.
+# 2. S1 acquires the lock through D -> state/.lock records S1's pid, not D's.
+# 3. While S1 is alive, S2 starts in the same home and tries to acquire through
+#    D -> refused, never steals S1's live lock; S1 still confirms its own lock.
+# 4. S1 exits while D stays alive -> S2 takes over through the surviving D,
+#    state/.lock moves to S2's pid, and D is still alive (never killed).
+# 5. A stale lock naming live D directly is also reclaimed by S2 without
+#    killing D.
+test_e2e_codex_shared_daemon_lock_follows_interactive_session() {
+  local dir bin codex_bin daemon_pid s1_pid s2_pid
+  dir="$TMP_ROOT/e2e-codex-shared-daemon"
+  bin="$dir/bin"
+  mkdir -p "$dir/state" "$bin"
+  ln -s "$(command -v bash)" "$bin/codex"
+  codex_bin="$bin/codex"
+
+  # Stand-in shared daemon: invoked directly as
+  #   codex app-server --listen unix:// --analytics-default-enabled --managed-daemon
+  # (no exec, so ps -o args= keeps the exact managed-daemon command line), runs
+  # commands sent via a request file, and stays alive across interactive
+  # sessions (ignores HUP, reparents to 1 when S1 exits).
+  cat > "$dir/app-server" <<'SH'
+set -u
+trap '' HUP
+printf '%s\n' "$$" > "$DAEMON_DIR/daemon.pid"
+while [ ! -f "$DAEMON_DIR/stop-daemon" ]; do
+  if [ -f "$DAEMON_DIR/req.ready" ]; then
+    req=$(cat "$DAEMON_DIR/req.ready")
+    rm -f "$DAEMON_DIR/req.ready"
+    tid=${req%%|*}
+    out_prefix=${req#*|}
+    (
+      cd "$FM_HOME" || exit 1
+      CODEX_THREAD_ID="$tid" CODEX_SESSION_ID="$tid" \
+        env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+        FM_HOME="$FM_HOME" "$FM_LOCK" > "${out_prefix}.out" 2>&1
+      printf '%s\n' "$?" > "${out_prefix}.rc"
+    )
+    : > "${out_prefix}.done"
+  fi
+  sleep 0.05
+done
+SH
+
+  # Stand-in interactive Codex session: sits in $FM_HOME (so its cwd is $FM_HOME),
+  # optionally launches the shared daemon on startup, then waits for its stop flag.
+  cat > "$dir/interactive-codex.sh" <<'SH'
+#!/usr/bin/env bash
+set -u
+cd "$FM_HOME" || exit 1
+printf '%s\n' "$$" > "$SESSION_PID_FILE"
+if [ "${START_DAEMON:-0}" = 1 ]; then
+  "$CODEX_BIN" app-server --listen unix:// --analytics-default-enabled --managed-daemon &
+fi
+while [ ! -f "$SESSION_STOP_FILE" ]; do
+  sleep 0.05
+done
+SH
+  chmod +x "$dir/interactive-codex.sh"
+
+  run_via_daemon() {  # <thread-id> <out-prefix>
+    local tid=$1 outp=$2 i=0
+    rm -f "${outp}.done" "${outp}.rc" "${outp}.out"
+    printf '%s|%s\n' "$tid" "$outp" > "$dir/req.tmp"
+    mv -f "$dir/req.tmp" "$dir/req.ready"
+    while [ ! -f "${outp}.done" ] && [ "$i" -lt 100 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    [ -f "${outp}.done" ] || fail "stand-in codex daemon did not answer request $tid"
+  }
+
+  # 1. Start interactive S1 in $dir; S1 spawns shared daemon D.
+  (
+    cd "$dir" || exit 1
+    FM_HOME="$dir" DAEMON_DIR="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" CODEX_BIN="$codex_bin" \
+      START_DAEMON=1 SESSION_PID_FILE="$dir/s1.pid" SESSION_STOP_FILE="$dir/stop-s1" \
+      "$codex_bin" "$dir/interactive-codex.sh"
+  ) >/dev/null 2>&1 &
+  local i=0
+  while { [ ! -s "$dir/s1.pid" ] || [ ! -s "$dir/daemon.pid" ]; } && [ "$i" -lt 100 ]; do
+    sleep 0.05; i=$((i + 1))
+  done
+  s1_pid=$(tr -d '[:space:]' < "$dir/s1.pid")
+  daemon_pid=$(tr -d '[:space:]' < "$dir/daemon.pid")
+  [ -n "$s1_pid" ] && [ -n "$daemon_pid" ] || fail "stand-in S1 or daemon failed to start"
+
+  # Ensure cleanup of stand-in processes even on assertion failure.
+  _codex_daemon_cleanup() {
+    : > "$dir/stop-s1" 2>/dev/null || true
+    : > "$dir/stop-s2" 2>/dev/null || true
+    : > "$dir/stop-daemon" 2>/dev/null || true
+    kill "$s1_pid" "$s2_pid" "$daemon_pid" 2>/dev/null || true
+  }
+  s2_pid=
+
+  # 2. S1 acquires the lock via daemon D: lock must record S1, NOT D.
+  run_via_daemon thread-1 "$dir/s1-acq"
+  expect_code 0 "$(tr -d '[:space:]' < "$dir/s1-acq.rc")" \
+    "S1 lock acquire through shared daemon failed: $(cat "$dir/s1-acq.out")"
+  [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = "$s1_pid" ] || {
+    _codex_daemon_cleanup
+    fail "lock recorded $(cat "$dir/state/.lock"), expected interactive S1 pid $s1_pid (not daemon $daemon_pid)"
+  }
+  [ "$(tr -d '[:space:]' < "$dir/state/.lock-session")" = "codex:thread-1" ] || {
+    _codex_daemon_cleanup
+    fail "lock-session recorded $(cat "$dir/state/.lock-session"), expected codex:thread-1"
+  }
+
+  # 3. Start interactive S2 in the SAME home while S1 is still alive.
+  (
+    cd "$dir" || exit 1
+    FM_HOME="$dir" DAEMON_DIR="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" CODEX_BIN="$codex_bin" \
+      START_DAEMON=0 SESSION_PID_FILE="$dir/s2.pid" SESSION_STOP_FILE="$dir/stop-s2" \
+      "$codex_bin" "$dir/interactive-codex.sh"
+  ) >/dev/null 2>&1 &
+  i=0
+  while [ ! -s "$dir/s2.pid" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05; i=$((i + 1))
+  done
+  s2_pid=$(tr -d '[:space:]' < "$dir/s2.pid")
+  [ -n "$s2_pid" ] || { _codex_daemon_cleanup; fail "stand-in S2 failed to start"; }
+
+  # S2 tries to acquire through the SAME shared daemon while S1 is alive -> MUST refuse!
+  run_via_daemon thread-2 "$dir/s2-while-s1"
+  if [ "$(tr -d '[:space:]' < "$dir/s2-while-s1.rc")" -eq 0 ]; then
+    _codex_daemon_cleanup
+    fail "S2 stole live S1's lock through the shared daemon: $(cat "$dir/s2-while-s1.out")"
+  fi
+  [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = "$s1_pid" ] || {
+    _codex_daemon_cleanup
+    fail "refused S2 altered state/.lock to $(cat "$dir/state/.lock")"
+  }
+  # S1 can still confirm its own lock through daemon D while S2 is also open.
+  run_via_daemon thread-1 "$dir/s1-confirm"
+  expect_code 0 "$(tr -d '[:space:]' < "$dir/s1-confirm.rc")" \
+    "S1 failed to re-confirm its own lock while S2 was open: $(cat "$dir/s1-confirm.out")"
+
+  # 4. S1 exits while daemon D stays alive (outlives S1!).
+  : > "$dir/stop-s1"
+  i=0
+  while kill -0 "$s1_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+    sleep 0.05; i=$((i + 1))
+  done
+  ! kill -0 "$s1_pid" 2>/dev/null || { _codex_daemon_cleanup; fail "S1 did not exit"; }
+  kill -0 "$daemon_pid" 2>/dev/null || { _codex_daemon_cleanup; fail "shared daemon died with S1"; }
+
+  # Now S2 takes over through the surviving daemon D (whose launcher S1 is gone).
+  run_via_daemon thread-2 "$dir/s2-takeover"
+  expect_code 0 "$(tr -d '[:space:]' < "$dir/s2-takeover.rc")" \
+    "S2 failed to take over after S1 exited with surviving daemon: $(cat "$dir/s2-takeover.out")"
+  [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = "$s2_pid" ] || {
+    _codex_daemon_cleanup
+    fail "takeover lock recorded $(cat "$dir/state/.lock"), expected interactive S2 pid $s2_pid"
+  }
+  kill -0 "$daemon_pid" 2>/dev/null || { _codex_daemon_cleanup; fail "takeover killed the shared daemon"; }
+
+  # 5. A stale lock naming the live shared daemon directly is also reclaimed by S2 without killing D.
+  printf '%s\n' "$daemon_pid" > "$dir/state/.lock"
+  rm -f "$dir/state/.lock-session"
+  run_via_daemon thread-2 "$dir/s2-reclaim-daemon-lock"
+  expect_code 0 "$(tr -d '[:space:]' < "$dir/s2-reclaim-daemon-lock.rc")" \
+    "S2 failed to reclaim a lock pinned to a live shared daemon: $(cat "$dir/s2-reclaim-daemon-lock.out")"
+  [ "$(tr -d '[:space:]' < "$dir/state/.lock")" = "$s2_pid" ] || {
+    _codex_daemon_cleanup
+    fail "reclaimed daemon lock recorded $(cat "$dir/state/.lock"), expected S2 pid $s2_pid"
+  }
+  kill -0 "$daemon_pid" 2>/dev/null || { _codex_daemon_cleanup; fail "reclaiming a daemon-pinned lock killed the daemon"; }
+
+  _codex_daemon_cleanup
+  wait 2>/dev/null || true
+  pass "session-lock e2e: codex lock follows the interactive session across a surviving shared daemon without stealing or killing"
+}
+
 test_omp_daemon_worker_is_never_the_session
 test_e2e_fm_lock_under_omp_daemon_worker
+test_codex_shared_daemon_classification
+test_e2e_codex_shared_daemon_lock_follows_interactive_session

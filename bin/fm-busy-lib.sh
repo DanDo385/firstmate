@@ -68,7 +68,7 @@
 #                    unknown invalidation fm-control writes after a Devin interrupt
 #   fm-recovery      a documented recovery reset after relaunch
 # Classifier-only sources (never written into a record):
-#   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
+#   endpoint-gone, herdr-native, herdr-agy-idle, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
 #   cursor-transcript, missing, malformed, gen-mismatch, source-mismatch,
 #   kimi-unverified, codex-unverified, capture-failed, no-target,
 #   launch-prompt, launch-auth
@@ -1308,9 +1308,50 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
         fi
       fi
       # Best-effort like rovo: a long turn can scroll the busy marker out of
-      # the captured tail, so its absence means "can't tell," never idle.
+      # the captured tail, so its absence means "can't tell," never idle on its
+      # own. On Herdr, when no busy marker is present, the conjunction of
+      # Herdr's native idle state and either agy's whole-structure empty
+      # composer proof or its exact feedback survey proof
+      # (fm_composer_agy_feedback_survey, which keeps the composer verdict
+      # non-empty so nothing types into the survey, and rejects any background
+      # task badge) proves idle structurally without bypassing the ship done
+      # gate.
       if printf '%s' "$tail40" | fm_busy_agy_tail_busy; then
         printf 'busy agy-regex'
+      elif [ "$backend" = herdr ] && [ "$native" = idle ]; then
+        if ! command -v fm_backend_herdr_composer_identity >/dev/null 2>&1 \
+          && command -v fm_backend_source >/dev/null 2>&1; then
+          fm_backend_source herdr 2>/dev/null || true
+        fi
+        local agy_id='' agy_composer='' agy_screen=''
+        if command -v fm_backend_herdr_composer_identity >/dev/null 2>&1; then
+          agy_id=$(fm_backend_herdr_composer_identity "$target" 2>/dev/null || true)
+          if [ -n "$agy_id" ]; then
+            case "${agy_id%%$'\t'*}:${agy_id#*$'\t'}" in
+              agy:idle|agy:done) ;;
+              *) printf 'unknown agy-regex'; return 0 ;;
+            esac
+          fi
+        fi
+        if command -v fm_backend_composer_state >/dev/null 2>&1; then
+          agy_composer=$(FM_COMPOSER_HARNESS=agy fm_backend_composer_state herdr "$target" 2>/dev/null || true)
+        fi
+        if [ "$agy_composer" = empty ]; then
+          printf 'idle herdr-agy-idle'
+        elif [ -n "$agy_id" ] && command -v fm_composer_agy_feedback_survey >/dev/null 2>&1; then
+          if command -v fm_backend_herdr_visible_capture >/dev/null 2>&1; then
+            agy_screen=$(fm_backend_herdr_visible_capture "$target" 2>/dev/null) || agy_screen=''
+          else
+            agy_screen=$tail40
+          fi
+          if [ -n "$agy_screen" ] && fm_composer_agy_feedback_survey "$agy_screen" "$agy_id"; then
+            printf 'idle herdr-agy-idle'
+          else
+            printf 'unknown agy-regex'
+          fi
+        else
+          printf 'unknown agy-regex'
+        fi
       else
         printf 'unknown agy-regex'
       fi

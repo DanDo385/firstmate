@@ -186,16 +186,25 @@
 # Re-sourcing is a cheap idempotent redefinition, so this file needs no
 # include guard (matching bin/fm-tmux-lib.sh).
 
-# fm_composer_strip_ansi: drop every CSI escape sequence, leaving plain text.
-# Used for STRUCTURAL row/shape detection, where ghost text must be KEPT so the
-# composer box border or bare prompt glyph is still visible; content extraction
-# uses fm_composer_strip_ghost instead. Reads the styled text on stdin and prints
-# plain text (stdin-only, matching fm_composer_strip_ghost). The character class
-# includes ':' so an ITU colon-form SGR (38:2::r:g:b) is stripped whole, not left
-# with a dangling tail.
+# fm_composer_strip_ansi: drop every CSI and OSC escape sequence, leaving plain
+# text. Used for STRUCTURAL row/shape detection, where ghost text must be KEPT
+# so the composer box border or bare prompt glyph is still visible; content
+# extraction uses fm_composer_strip_ghost instead. Reads the styled text on
+# stdin and prints plain text (stdin-only, matching fm_composer_strip_ghost).
+# Covers full ECMA-48 CSI sequences (including ITU colon-form SGR 38:2::r:g:b,
+# private prefixes <=>, intermediate bytes such as DECSCUSR `ESC[2 q`, and
+# non-alpha final bytes in `@-~`) as well as OSC sequences terminated by BEL or
+# ST (such as Herdr's OSC-8 hyperlinks `ESC]8;;...ESC\\`), so escape bytes on a
+# rule row never break separator detection.
 fm_composer_strip_ansi() {
-  local esc; esc=$(printf '\033')
-  LC_ALL=C sed "s/${esc}\\[[0-9;:?]*[[:alpha:]]//g"
+  local esc bel soh
+  esc=$(printf '\033')
+  bel=$(printf '\007')
+  soh=$(printf '\001')
+  LC_ALL=C sed \
+    -e "s${soh}${esc}\\][^${bel}${esc}]*${bel}${soh}${soh}g" \
+    -e "s${soh}${esc}\\][^${bel}${esc}]*${esc}\\\\${soh}${soh}g" \
+    -e "s${soh}${esc}\\[[0-9:;<=>?]*[ !\"#\$%&'()*+,./-]*[@-~]${soh}${soh}g"
 }
 
 # Every code point Unicode gives the property White_Space=Yes that lies OUTSIDE
@@ -409,8 +418,19 @@ fm_composer_strip_ghost() {
       line = $0; out = ""; dim = 0; darkfg = 0; n = length(line); i = 1
       while (i <= n) {
         c = substr(line, i, 1)
-        if (c == "\033") {            # ESC: consume a CSI ... final-byte sequence
+        if (c == "\033") {            # ESC: consume CSI or OSC sequence
           j = i + 1
+          if (substr(line, j, 1) == "]") {
+            j++
+            while (j <= n) {
+              cc = substr(line, j, 1)
+              if (cc == "\007") { i = j + 1; break }
+              if (cc == "\033" && substr(line, j + 1, 1) == "\\") { i = j + 2; break }
+              j++
+            }
+            if (j > n) { i = n + 1 }
+            continue
+          }
           if (substr(line, j, 1) == "[") {
             j++; params = ""
             while (j <= n) {
@@ -2161,7 +2181,24 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
     FM_COMPOSER_SELECTED_KIND=
     return 1
   fi
-  if [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
+  # agy's opt-in Context window divider embeds `ctx 42%` or `ctx 420k/1M` in
+  # its bottom rule, leaving its top rule as the last solid separator on the
+  # screen (either as a lone separator with PAIR_FOUND=0, or closing an older
+  # transcript rule pair). Promote that bottom-most rule only when agy's whole
+  # idle/pending structure immediately follows it; FM_COMPOSER_SCAN_PI_PAIR_VALID
+  # stays 0 so pi/polytoken identities never accept it.
+  if [ "$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR" -gt "$generic" ] \
+     && _fm_composer_agy_context_pair "$plain" "$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR"; then
+    FM_COMPOSER_SCAN_PI_OPEN=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
+    FM_COMPOSER_SCAN_PI_CLOSE=$((FM_COMPOSER_SCAN_PI_LAST_SEPARATOR + 2))
+    FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=$FM_COMPOSER_SCAN_PI_CLOSE
+    FM_COMPOSER_SCAN_PI_PAIR_FOUND=1
+    FM_COMPOSER_SCAN_PI_PAIR_VALID=0
+    generic=$FM_COMPOSER_SCAN_PI_CLOSE
+    FM_COMPOSER_SELECTED_KIND=pi
+    FM_COMPOSER_SELECTED_FIRST=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
+    FM_COMPOSER_SELECTED_LAST=$((FM_COMPOSER_SCAN_PI_CLOSE - 1))
+  elif [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
      && [ "$FM_COMPOSER_SCAN_PI_CLOSE" -gt "$generic" ] \
      && [ "$generic" -lt "$FM_COMPOSER_SCAN_PI_OPEN" ]; then
     generic=$FM_COMPOSER_SCAN_PI_CLOSE
@@ -2742,15 +2779,65 @@ _fm_composer_classify_bare_pi_overlap() {  # <screen> <styled> <has-identity> <i
   fi
 }
 
+# _fm_composer_agy_context_rule_ok: 0 when <close-rule> is agy's opt-in Context
+# window bottom prompt divider (e.g. `───...── ctx 42% ──` or `ctx 420k/1M`)
+# matching the exact column width of solid top rule <open-rule>. Width is
+# proved by comparing canonical space strings rather than `${#}`, keeping the
+# test locale-independent. Any other label or width mismatch returns 1.
+_fm_composer_agy_context_rule_ok() {  # <close-rule> <open-rule>
+  local close=$1 open=$2 stripped spaces expected
+  case "$close" in
+    '─'*' ctx '*'% '*'─'|'─'*' ctx '*'/'*' '*'─') ;;
+    *) return 1 ;;
+  esac
+  stripped=$(printf '%s\n' "$close" | LC_ALL=C awk '
+    {
+      if (match($0, / ctx ([0-9]+%|[0-9]+(\.[0-9]+)?[kKM]\/[0-9]+(\.[0-9]+)?[kKM]) /)) {
+        pad = sprintf("%*s", RLENGTH, "")
+        print substr($0, 1, RSTART - 1) pad substr($0, RSTART + RLENGTH)
+      } else {
+        exit 1
+      }
+    }') || return 1
+  spaces=${stripped//─/ }
+  case "$spaces" in
+    *[![:space:]]*) return 1 ;;
+  esac
+  expected=${open//─/ }
+  [ "$spaces" = "$expected" ]
+}
+
+# _fm_composer_agy_context_pair: 0 when solid separator <open> in <plain> opens
+# an agy prompt whose bottom rule at <open>+2 carries the Context window
+# indicator matching <open>'s width, with a `>` row between them and agy's
+# `? for shortcuts` status row directly below.
+_fm_composer_agy_context_pair() {  # <plain-screen> <open-row>
+  local plain=$1 open=$2 open_rule prompt close_rule status
+  open_rule=$(_fm_composer_screen_row "$open" "$plain")
+  fm_composer_normalize_trim_var open_rule
+  prompt=$(_fm_composer_screen_row "$((open + 1))" "$plain")
+  fm_composer_normalize_trim_var prompt
+  close_rule=$(_fm_composer_screen_row "$((open + 2))" "$plain")
+  fm_composer_normalize_trim_var close_rule
+  status=$(_fm_composer_screen_row "$((open + 3))" "$plain")
+  fm_composer_normalize_trim_var status
+  case "$prompt" in '>'*) ;; *) return 1 ;; esac
+  case "$status" in '? for shortcuts'*) ;; *) return 1 ;; esac
+  _fm_composer_agy_context_rule_ok "$close_rule" "$open_rule"
+}
+
 # The agy (Antigravity CLI) composer: a separated pair proven by its WHOLE
 # structure, never by the `>` alone (verified live, agy 1.6.1 on Herdr 0.9.3,
 # docs/verification/agy.md "Composer"). The bottom-most separator pair holds
 # exactly one row, which leads with the bare shell glyph `>`; both rules are
-# the same width; the row directly below the closing rule is agy's own idle
-# status row, which opens with `? for shortcuts`; and nothing but blank rows
-# follows it. A busy turn replaces that status row with `esc to cancel`, a
-# wrapped draft adds rows to the pair, and a dead shell prints its prompt
-# below the status row, so each of those fails the proof and stays `unknown`.
+# the same width (or the closing rule carries agy's same-width `ctx ...`
+# indicator); the row directly below the closing rule is agy's own idle status
+# row, which opens with `? for shortcuts` and carries no running background-task
+# badge (`N task(s) · /tasks`); and nothing but blank rows follows it. A busy
+# turn replaces that status row with `esc to cancel`, a background job adds
+# `N task(s) · /tasks`, a wrapped draft adds rows to the pair, and a dead shell
+# prints its prompt below the status row, so each of those fails the proof and
+# stays `unknown`.
 # A single prompt row carrying text is a visible draft: `pending` on a styled
 # capture, `unknown` on an unstyled one where ghost text is unreadable. The
 # one exception is agy's input hint, drawn in palette colour 8 after the glyph
@@ -2774,9 +2861,18 @@ _fm_composer_agy_pair_verdict() {  # <screen> <styled> <agy-status-or-empty>
   close_rule=$(_fm_composer_row_content "$(_fm_composer_screen_row "$close" "$screen")" 0)
   prompt=$(_fm_composer_row_content "$(_fm_composer_screen_row "$((open + 1))" "$screen")" 0)
   status=$(_fm_composer_row_content "$(_fm_composer_screen_row "$((close + 1))" "$screen")" 0)
-  [ "$open_rule" = "$close_rule" ] || { printf 'unknown'; return 0; }
+  if [ "$open_rule" != "$close_rule" ] \
+     && ! _fm_composer_agy_context_rule_ok "$close_rule" "$open_rule"; then
+    printf 'unknown'
+    return 0
+  fi
   case "$prompt" in '>'*) ;; *) printf 'unknown'; return 0 ;; esac
   case "$status" in '? for shortcuts'*) ;; *) printf 'unknown'; return 0 ;; esac
+  # A running background job adds `<N> task(s) · /tasks` to the idle-looking
+  # status row; the worker is not finished while any background task runs.
+  case "$status" in
+    *'task(s)'*|*'/tasks'*) printf 'unknown'; return 0 ;;
+  esac
   total=$(printf '%s\n' "$screen" | awk 'END { print NR }')
   row=$((close + 2))
   while [ "$row" -lt "$total" ]; do
@@ -2882,6 +2978,7 @@ fm_composer_agy_feedback_survey() {  # <screen> <identity "agent<TAB>status">
     END {
       if (n < 3) exit 1
       if (row[n] !~ /^[ \t]*\? for shortcuts/) exit 1
+      if (index(row[n], "task(s)") > 0 || index(row[n], "/tasks") > 0) exit 1
       rating = row[n - 1]
       gsub(/[ \t]+/, " ", rating); sub(/^ /, "", rating); sub(/ $/, "", rating)
       if (rating != "[1] Good [2] Fine [3] Bad [0] Skip") exit 1

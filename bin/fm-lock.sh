@@ -79,17 +79,44 @@ if [ "${1:-}" = "status" ]; then
 fi
 
 me=$(fm_session_lock_anchor_pid) || {
-  if fm_win_boundary_applies; then
+  if fm_harness_ancestry_under_codex_shared_daemon; then
+    # When multiple interactive Codex sessions share one managed daemon in the
+    # same home, anchor resolution stays ambiguous for new claims, while the
+    # session that already owns state/.lock still proves itself via its
+    # recorded Codex session id, and any other session refuses cleanly when a
+    # live owner already holds the lock.
+    if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
+      old=$(cat "$LOCK" 2>/dev/null || true)
+      if fm_session_lock_owned_by_self "$STATE"; then
+        me=$old
+      elif fm_session_lock_pid_blocks_reclaim "$old"; then
+        if recorded=$(fm_session_lock_recorded_session_id "$STATE"); then
+          echo "error: another live firstmate session holds the lock (pid $old, session $recorded); operate read-only until resolved" >&2
+        else
+          echo "error: another live firstmate session holds the lock (pid $old); operate read-only until resolved" >&2
+        fi
+        exit 1
+      else
+        echo "error: cannot locate a unique interactive Codex session for this home: this command runs under Codex's shared app-server daemon; operate read-only until resolved" >&2
+        exit 1
+      fi
+    else
+      echo "error: cannot locate a unique interactive Codex session for this home: this command runs under Codex's shared app-server daemon; operate read-only until resolved" >&2
+      exit 1
+    fi
+  elif fm_win_boundary_applies; then
     # Here the parent link does not reach the harness at all, so "not in the
     # ancestry" would describe the wrong problem and send the reader hunting a
     # process tree that can never contain the answer.
     echo "error: cannot identify this harness session on Windows: it publishes no session pid this build recognizes (see FM_WIN_HARNESS_PID_VARS in bin/fm-session-lock-lib.sh; CLAUDE_PID is taken only together with CLAUDE_CODE_SESSION_ID); operate read-only until resolved" >&2
+    exit 1
   elif fm_harness_ancestry_under_omp_worker; then
     echo "error: cannot locate harness process in ancestry: this command runs under an omp daemon worker (a bash call with \`name\`), whose ancestry belongs to whichever omp started that shared worker; rerun it as an ordinary bash call without \`name\`" >&2
+    exit 1
   else
     echo "error: cannot locate harness process in ancestry" >&2
+    exit 1
   fi
-  exit 1
 }
 probe=$(mktemp "$STATE/.lock-write.XXXXXX" 2>/dev/null) || {
   echo "error: cannot write session lock; operate read-only until resolved" >&2
@@ -227,7 +254,8 @@ confirm_own_lock() {  # <recorded-pid>
     waited=1
   fi
   recorded=$(cat "$LOCK" 2>/dev/null || true)
-  if [ "$recorded" = "$me" ] || fm_session_lock_owned_by_self "$STATE"; then
+  if { [ "$recorded" = "$me" ] && ! fm_session_lock_codex_session_conflicts "$STATE"; } \
+    || fm_session_lock_owned_by_self "$STATE"; then
     if [ "$recorded" != "$me" ] && pids=$(fm_harness_ancestry_pids) \
       && ! fm_harness_pid_listed "$recorded" "$pids" \
       && fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
@@ -259,7 +287,8 @@ refuse_live_owner() {  # <recorded-pid>
 
 if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
   old=$(cat "$LOCK" 2>/dev/null || true)
-  if [ "$old" = "$me" ] || fm_session_lock_owned_by_self "$STATE"; then
+  if { [ "$old" = "$me" ] && ! fm_session_lock_codex_session_conflicts "$STATE"; } \
+    || fm_session_lock_owned_by_self "$STATE"; then
     confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
   fi
@@ -291,10 +320,14 @@ if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
   }
   # A re-anchor decided above has held the claim lock since, so line 1 is the
   # pid it recorded and needs no second verdict.
-  if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+  if [ -z "$REANCHOR" ] \
+    && { [ "$old" != "$me" ] || fm_session_lock_codex_session_conflicts "$STATE"; } \
+    && fm_session_lock_pid_blocks_reclaim "$old"; then
     fm_session_lock_owned_by_self "$STATE" && confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
-    if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
+    if [ -z "$REANCHOR" ] \
+      && { [ "$old" != "$me" ] || fm_session_lock_codex_session_conflicts "$STATE"; } \
+      && fm_session_lock_pid_blocks_reclaim "$old"; then
       refuse_live_owner "$old"
     fi
   fi

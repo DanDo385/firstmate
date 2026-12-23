@@ -476,4 +476,25 @@ fm_backend_herdr_create_task "$SESSION:$OWN_WS" fm-hsown "$OWN_WT" "$OWN_SEED" >
   || fail "the reclaim lookup does not find the dedicated workspace, so a retry would duplicate it"
 pass "real herdr: a reclaimed task gets its own workspace, separate from the supervisor's, exactly once"
 
+# Closing a stopped terminal on a reclaimed task's own workspace (`└ <id>` with
+# no ` · ` suffix) must recognize that workspace as the task's own even when the
+# tab label is not `fm-<id>`, while keeping a sibling prefix (`└ <id>-other`) open.
+OWN_TAB=$(herdr tab list --workspace "$OWN_WS" --session "$SESSION" | jq -r '.result.tabs[0].tab_id')
+OWN_PANE=$(herdr pane list --workspace "$OWN_WS" --session "$SESSION" | jq -r '.result.panes[0].pane_id')
+herdr tab rename "$OWN_TAB" --label shell --session "$SESSION" >/dev/null 2>&1 || true
+sed -e "s|^window=.*|window=$SESSION:$OWN_PANE|" -e "s|^worktree=.*|worktree=$OWN_WT|" \
+  -e "s|^endpoint_task_id=.*|endpoint_task_id=hsown|" -e "s|^herdr_workspace_id=.*|herdr_workspace_id=$OWN_WS|" \
+  -e "s|^herdr_tab_id=.*|herdr_tab_id=$OWN_TAB|" -e "s|^herdr_pane_id=.*|herdr_pane_id=$OWN_PANE|" \
+  "$HOME_DIR/state/hsmoke.meta" > "$HOME_DIR/state/hsown.meta"
+cp -R "$HOME_DIR/data/hsmoke" "$HOME_DIR/data/hsown"
+sleep 1
+OUT=$(run_control hsown exit --close-terminal) || fail "exit --close-terminal on reclaimed own workspace failed: $OUT"
+case "$OUT" in
+  *"closed hsown's stopped terminal"*) : ;;
+  *) fail "exit --close-terminal should close a reclaimed task's own '└ <id>' workspace terminal, got: $OUT" ;;
+esac
+[ "$(fm_backend_herdr_pane_presence_state "$SESSION" "$OWN_PANE")" = dead ] \
+  || fail "exit --close-terminal left the reclaimed task's own workspace pane open"
+pass "real herdr: exit --close-terminal closes a reclaimed task's own '└ <id>' workspace"
+
 fm_backend_herdr_kill "$SESSION:$PANE_ID" 2>/dev/null || true

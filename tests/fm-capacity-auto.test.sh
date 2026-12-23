@@ -753,7 +753,33 @@ test_native_windows_reads_the_host_view
 test_admission_honours_the_damped_budget
 test_admission_skips_unused_probes
 test_spawn_gate_is_opt_in
+test_auto_mode_ignores_control_parked_lanes() {
+  local home fakebin out rc=0
+  home=$(make_home auto-parked)
+  fakebin=$(make_probes "$TMP_ROOT/p-auto-parked")
+  printf 'auto\nmax-lanes 2\n' > "$home/config/lane-capacity"
+  write_lane "$home" active1 "$home/wt-active1"
+  write_lane "$home" parked1 "$home/wt-parked1"
+  write_lane "$home" parked2 "$home/wt-parked2"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$home/state/parked1.control-parked"
+  printf 'parked_at=%s outcome=stopped\n' "$(date +%s)" > "$home/state/parked2.control-parked"
+
+  out=$(run_cap "$home" "$fakebin") || rc=$?
+  expect_code 0 "$rc" "auto report with parked tasks: $out"
+  assert_contains "$(printf '%s\n' "$out" | head -1)" 'capacity: free_lanes=1 reason=ok lanes=1 target=2 ' \
+    "auto mode must count only active lanes, not .control-parked tasks"
+  assert_equals '1' "$(json "$home" "$fakebin" '.budget.machine_lanes')" \
+    "auto json must count only the 1 active lane"
+  assert_equals '0' "$(json "$home" "$fakebin" '[.reclaim[]? | select(.id == "parked1" or .id == "parked2")] | length')" \
+    "auto reclaim must not list already-stopped .control-parked tasks"
+  rc=0
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$home" "$CAPACITY" --admit 2>&1) || rc=$?
+  expect_code 0 "$rc" "auto --admit must admit when only 1 of 2 max-lanes is active: $out"
+  pass "auto mode excludes deliberately stopped .control-parked tasks from lane counts and reclaim"
+}
+
 test_auto_config_validation
+test_auto_mode_ignores_control_parked_lanes
 test_real_host_auto_smoke
 
 echo '# all fm-capacity-auto tests passed'
