@@ -37,6 +37,8 @@ unset _FM_SESSION_LOCK_LIB_DIR
 # claim ompd, comp, or unrelated antigravity commands.
 # agy's sandbox-init `exe` name is owned by bin/fm-agy-process-lib.sh.
 # omp's own daemon workers share that name and are excluded by fm_omp_daemon_worker below.
+# Codex's shared app-server daemon shares the `codex` executable name and is
+# excluded by fm_codex_shared_daemon below.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$'
 
 # True when full argument string $1 is one of omp's daemon worker processes
@@ -61,6 +63,71 @@ fm_omp_daemon_worker() {  # <args>
   case "${rest%% *}" in
     __omp_worker_*) return 0 ;;
   esac
+  return 1
+}
+
+# True when full argument string $1 is Codex's shared app-server daemon
+# (`codex app-server ... --managed-daemon`, `codex app-server daemon ...`, or
+# `codex app-server ... --listen <non-stdio-uri>`). Verified on codex-cli
+# 0.179.0/0.180.0: the managed daemon outlives the interactive TUI that started
+# it (reparenting to pid 1) and serves later sessions over a unix socket.
+# Recording that daemon pid in state/.lock wedges the home read-only once the
+# interactive session exits. Per-session stdio app-servers (`codex app-server
+# --stdio`, `codex app-server --listen stdio://`, or bare `codex app-server`)
+# are deliberately NOT matched here so single-session stdio fixtures keep
+# working.
+fm_codex_shared_daemon() {  # <args>
+  local args=$1 prefix p after_codex rest tok next_listen=0 first=1
+  local -a toks
+  case "$args" in
+    *' app-server '*) ;;
+    *) return 1 ;;
+  esac
+  prefix=${args%%' app-server '*}
+  p="/$prefix"
+  case "$p/" in
+    */codex/*|*/codex.exe/*)
+      after_codex=${p##*/codex}
+      after_codex=${after_codex#.exe}
+      case "$after_codex" in
+        '') ;;
+        ' '-*) ;;
+        *) return 1 ;;
+      esac
+      ;;
+    */codex\ *|*/codex.exe\ *)
+      after_codex=${p##*/codex}
+      after_codex=${after_codex#.exe}
+      case "$after_codex" in
+        ' '-*) ;;
+        *) return 1 ;;
+      esac
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  rest=${args#*' app-server '}
+  IFS=' ' read -r -a toks <<< "$rest"
+  [ "${#toks[@]}" -gt 0 ] || return 1
+  for tok in "${toks[@]}"; do
+    if [ "$first" -eq 1 ]; then
+      first=0
+      [ "$tok" = daemon ] && return 0
+    fi
+    if [ "$next_listen" -eq 1 ]; then
+      next_listen=0
+      case "$tok" in
+        unix://*|ws://*|wss://*|http://*|https://*) return 0 ;;
+      esac
+      continue
+    fi
+    case "$tok" in
+      --managed-daemon) return 0 ;;
+      --listen) next_listen=1 ;;
+      --listen=unix://*|--listen=ws://*|--listen=wss://*|--listen=http://*|--listen=https://*) return 0 ;;
+    esac
+  done
   return 1
 }
 
@@ -181,25 +248,37 @@ fm_ps_ppid() {  # <pid> -> parent pid
 #   6. agy's structural identity, owned by bin/fm-agy-process-lib.sh, which
 #      covers the `antigravity` and sandbox-init `exe` process names.
 FM_HARNESS_IS_CLAUDE=0
+FM_HARNESS_IS_CODEX=0
 fm_harness_process_matches() {  # <comm> <args> [argv0]
   local comm=$1 args=$2 real_argv0=${3:-} base argv0 name
   FM_HARNESS_IS_CLAUDE=0
+  FM_HARNESS_IS_CODEX=0
   fm_omp_daemon_worker "$args" && return 1
+  fm_codex_shared_daemon "$args" && return 1
   base=$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')
   if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
-    case "$base" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
+    case "$base" in
+      *claude*) FM_HARNESS_IS_CLAUDE=1 ;;
+      *codex*) FM_HARNESS_IS_CODEX=1 ;;
+    esac
     return 0
   fi
   argv0=${args%% *}
   if name=$(fm_harness_path_name "$comm") || name=$(fm_harness_path_name "$argv0"); then
-    case "$name" in claude) FM_HARNESS_IS_CLAUDE=1 ;; esac
+    case "$name" in
+      claude) FM_HARNESS_IS_CLAUDE=1 ;;
+      codex) FM_HARNESS_IS_CODEX=1 ;;
+    esac
     return 0
   fi
   # Bare interpreter (e.g. node): match the harness name in its script path.
   case "$comm" in
     *node*|*python*)
       if printf '%s' "$args" | grep -qE "$FM_HARNESS_RE"; then
-        case "$args" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
+        case "$args" in
+          *claude*) FM_HARNESS_IS_CLAUDE=1 ;;
+          *codex*) FM_HARNESS_IS_CODEX=1 ;;
+        esac
         return 0
       fi
       ;;
@@ -681,15 +760,73 @@ fm_agy_sandbox_session_pid() {  # <pid>
 # claude), with no non-harness process between them. Which pid in that run is the
 # session cannot be read off the ancestry at all, so the whole contiguous run is
 # reported and the callers below decide what they need from it.
+# Print the resolved working directory of live process $1, or return 1.
+# Used only when resolving an interactive Codex session running through a
+# shared app-server daemon, so normal walks never pay for lsof or /proc reads.
+fm_proc_cwd() {  # <pid>
+  local pid=$1 dir='' proc_root
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  case "$(uname -s 2>/dev/null)" in
+    Linux)
+      proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+      dir=$(readlink "$proc_root/$pid/cwd" 2>/dev/null) || return 1
+      ;;
+    Darwin)
+      command -v lsof >/dev/null 2>&1 || return 1
+      dir=$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1) || return 1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  [ -n "$dir" ] || return 1
+  (cd "$dir" 2>/dev/null && pwd -P) || printf '%s\n' "$dir"
+}
+
+# Print every live interactive (non-daemon) Codex session pid whose working
+# directory matches $1 (defaulting to FM_HOME, then PWD). Never kills or
+# modifies any process.
+fm_codex_home_interactive_pids() {  # [home-dir]
+  local home=${1:-${FM_HOME:-$PWD}} target_dir cand comm cwd
+  [ -n "$home" ] || return 1
+  target_dir=$(cd "$home" 2>/dev/null && pwd -P) || return 1
+  while read -r cand comm; do
+    case "$cand" in ''|*[!0-9]*|"$$") continue ;; esac
+    case "$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')" in
+      *codex*|*node*|*python*) ;;
+      *) continue ;;
+    esac
+    fm_proc_info "$cand" || continue
+    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || continue
+    [ "$FM_HARNESS_IS_CODEX" -eq 1 ] || continue
+    cwd=$(fm_proc_cwd "$cand" 2>/dev/null) || continue
+    [ "$cwd" = "$target_dir" ] || continue
+    printf '%s\n' "$cand"
+  done < <(ps -eo pid=,comm= 2>/dev/null)
+}
+
 fm_harness_ancestry_pids() {
-  local pid=$$ extending=0 printed=0
+  local pid=$$ extending=0 printed=0 under_codex_daemon=0 codex_daemon_parent=''
+  local home_pids home_pid home_count=0
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     fm_proc_info "$pid" || break
     # An omp daemon worker ends the walk with no verdict: everything above it
     # belongs to whichever omp launched that shared worker, not to the session
     # that asked for this command (see fm_omp_daemon_worker).
     fm_omp_daemon_worker "$FM_PROC_ARGS" && break
-    if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
+    # Codex's shared app-server daemon hosts tool calls across interactive
+    # sessions and can outlive the launcher (reparented to pid 1). Record that
+    # we crossed it, skip it as a lock anchor, and resolve the interactive
+    # session below.
+    if fm_codex_shared_daemon "$FM_PROC_ARGS"; then
+      under_codex_daemon=1
+    elif fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
+      if [ "$under_codex_daemon" -eq 1 ]; then
+        if [ "$FM_HARNESS_IS_CODEX" -eq 1 ]; then
+          codex_daemon_parent=$pid
+        fi
+        break
+      fi
       if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
         fm_agy_sandbox_session_pid "$pid"
         printed=1
@@ -709,6 +846,25 @@ fm_harness_ancestry_pids() {
     case "$pid" in '' | *[!0-9]*) break ;; esac
     [ "$pid" -ge 1 ] || break
   done
+  if [ "$printed" -eq 0 ] && [ "$under_codex_daemon" -eq 1 ]; then
+    home_pids=$(fm_codex_home_interactive_pids "${FM_HOME:-}" 2>/dev/null || true)
+    home_pid=''
+    home_count=0
+    while IFS= read -r pid; do
+      [ -n "$pid" ] || continue
+      home_pid=$pid
+      home_count=$((home_count + 1))
+    done <<EOF
+$home_pids
+EOF
+    if [ "$home_count" -eq 1 ]; then
+      printf '%s\n' "$home_pid"
+      printed=1
+    elif [ "$home_count" -eq 0 ] && [ -n "$codex_daemon_parent" ]; then
+      printf '%s\n' "$codex_daemon_parent"
+      printed=1
+    fi
+  fi
   # A harness living in the same process table is always preferred, so an
   # ordinary POSIX ancestry keeps resolving to plain pids and nothing about the
   # existing platforms changes. The Windows bridge is consulted only after that
@@ -718,6 +874,22 @@ fm_harness_ancestry_pids() {
     fm_win_harness_ancestry_pids && return 0
   fi
   [ "$printed" -eq 1 ]
+}
+
+# True when this process's ancestry reaches a shared Codex app-server daemon
+# before any interactive harness process.
+fm_harness_ancestry_under_codex_shared_daemon() {
+  local pid=$$
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    fm_proc_info "$pid" || return 1
+    fm_codex_shared_daemon "$FM_PROC_ARGS" && return 0
+    fm_omp_daemon_worker "$FM_PROC_ARGS" && return 1
+    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" && return 1
+    pid=$FM_PROC_PPID
+    case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+    [ "$pid" -ge 1 ] || return 1
+  done
+  return 1
 }
 
 # True when this process's ancestry reaches an omp daemon worker before any
@@ -943,37 +1115,93 @@ fm_session_lock_pid_blocks_reclaim() {
 # non-goal. Two genuinely different live sessions sharing one id is not a
 # supported state (Claude refuses to resume a running session under its id).
 
-# Print the Claude session id this process may own with, or return 1. $1 is the
-# ancestry list an earlier walk already produced, so a caller that walked once
-# need not walk again.
-fm_session_lock_trusted_session_id() {  # [<ancestry-pids>]
-  local id=${CLAUDE_CODE_SESSION_ID:-} claude_pid=${CLAUDE_PID:-} pids=${1:-} pid
+# Print this Codex session's tagged id (`codex:<id>`) when CODEX_THREAD_ID or
+# CODEX_SESSION_ID is set and the current process actually runs under Codex (a
+# shared Codex app-server daemon or a Codex harness ancestor). Used so two live
+# interactive Codex sessions sharing one app-server daemon can never steal or
+# confuse each other's lock.
+fm_session_lock_codex_session_id() {  # [<ancestry-pids>]
+  local id=${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}} pids=${1:-} pid
   [ -n "$id" ] || return 1
   case "$id" in *$'\n'*|*$'\r'*) return 1 ;; esac
-  case "$claude_pid" in ''|*[!0-9]*) return 1 ;; esac
+  if fm_harness_ancestry_under_codex_shared_daemon; then
+    printf 'codex:%s\n' "$id"
+    return 0
+  fi
   if [ -z "$pids" ]; then
     pids=$(fm_harness_ancestry_pids) || return 1
   fi
   while IFS= read -r pid; do
-    # On Windows the ancestry is the tagged pid the bridge already confirmed
-    # from CLAUDE_PID and this same id, so it is matched in that form.
-    case "$pid" in
-      "$claude_pid")
-        fm_proc_info "$pid" || return 1
-        fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || return 1
-        ;;
-      "$FM_WIN_PID_PREFIX$claude_pid")
-        fm_harness_pid_alive "$pid" || return 1
-        ;;
-      *) continue ;;
-    esac
-    [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || return 1
-    printf '%s\n' "$id"
-    return 0
+    [ -n "$pid" ] || continue
+    fm_proc_info "$pid" || continue
+    if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" \
+       && [ "$FM_HARNESS_IS_CODEX" -eq 1 ]; then
+      printf 'codex:%s\n' "$id"
+      return 0
+    fi
   done <<EOF
 $pids
 EOF
   return 1
+}
+
+# True when state dir $1's lock sidecar names a Codex session (`codex:*`) that
+# disagrees with this process's Codex session id (or this process runs under a
+# shared Codex daemon without matching that id). Prevents a second interactive
+# Codex session connected to the same shared daemon from mistaking the daemon
+# launcher's pid for its own lock.
+fm_session_lock_codex_session_conflicts() {  # <state> [<ancestry-pids>]
+  local state=$1 pids=${2:-} recorded current=''
+  recorded=$(fm_session_lock_recorded_session_id "$state") || return 1
+  case "$recorded" in
+    codex:*) ;;
+    *) return 1 ;;
+  esac
+  if current=$(fm_session_lock_codex_session_id "$pids" 2>/dev/null); then
+    [ "$current" != "$recorded" ]
+    return
+  fi
+  fm_harness_ancestry_under_codex_shared_daemon
+}
+
+# Print the Claude or Codex session id this process may own with, or return 1.
+# $1 is the ancestry list an earlier walk already produced, so a caller that
+# walked once need not walk again.
+fm_session_lock_trusted_session_id() {  # [<ancestry-pids>]
+  local id=${CLAUDE_CODE_SESSION_ID:-} claude_pid=${CLAUDE_PID:-} pids=${1:-} pid
+  if [ -n "$id" ]; then
+    case "$id" in *$'\n'*|*$'\r'*) id='' ;; esac
+  fi
+  if [ -n "$id" ]; then
+    case "$claude_pid" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ -z "$pids" ]; then
+          pids=$(fm_harness_ancestry_pids 2>/dev/null) || pids=''
+        fi
+        while IFS= read -r pid; do
+          # On Windows the ancestry is the tagged pid the bridge already confirmed
+          # from CLAUDE_PID and this same id, so it is matched in that form.
+          case "$pid" in
+            "$claude_pid")
+              fm_proc_info "$pid" || return 1
+              fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || return 1
+              ;;
+            "$FM_WIN_PID_PREFIX$claude_pid")
+              fm_harness_pid_alive "$pid" || return 1
+              ;;
+            *) continue ;;
+          esac
+          [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || return 1
+          printf '%s\n' "$id"
+          return 0
+        done <<EOF
+$pids
+EOF
+        ;;
+    esac
+  fi
+  fm_session_lock_codex_session_id "$pids"
 }
 
 # Print the session id recorded beside the lock in state dir $1, or return 1.
@@ -1011,7 +1239,7 @@ fm_session_lock_same_session() {  # <state> [<ancestry-pids>]
 fm_session_lock_anchor_pid() {
   local pids
   pids=$(fm_harness_ancestry_pids) || return 1
-  if fm_session_lock_trusted_session_id "$pids" >/dev/null \
+  if [ -n "${CLAUDE_PID:-}" ] && fm_session_lock_trusted_session_id "$pids" >/dev/null \
     && fm_harness_pid_listed "$CLAUDE_PID" "$pids"; then
     printf '%s\n' "$CLAUDE_PID"
     return 0
@@ -1079,6 +1307,12 @@ fm_session_lock_owned_by_self() {
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
   fm_session_lock_agy_delegate "$state" "$lock_pid" && return 0
+  fm_session_lock_codex_session_conflicts "$state" && return 1
+  if fm_harness_ancestry_under_codex_shared_daemon \
+     && fm_session_lock_same_session "$state"; then
+    fm_harness_pid_alive "$lock_pid"
+    return
+  fi
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 0
   fm_session_lock_same_session "$state" "$pids" || return 1
@@ -1101,6 +1335,15 @@ fm_session_lock_foreign_owner_live() {
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
   fm_session_lock_pid_blocks_reclaim "$lock_pid" || return 1
+  if fm_session_lock_codex_session_conflicts "$state"; then
+    # shellcheck disable=SC2034 # Output global, read by the sourcing guard caller.
+    FM_SESSION_LOCK_FOREIGN_OWNER_PID=$lock_pid
+    return 0
+  fi
+  if fm_harness_ancestry_under_codex_shared_daemon \
+     && fm_session_lock_same_session "$state"; then
+    return 1
+  fi
   pids=$(fm_harness_ancestry_pids) || return 1
   fm_harness_pid_listed "$lock_pid" "$pids" && return 1
   fm_session_lock_same_session "$state" "$pids" && return 1

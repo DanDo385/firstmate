@@ -7225,6 +7225,105 @@ test_live_run_newer_than_selection_does_not_hide_newer_failed_run
 test_newer_failed_run_is_not_hidden_by_older_live_run
 test_live_ledger_row_after_selection_reports_unknown
 test_unverifiable_run_selection_reports_unknown
+test_herdr_agy_local_only_done_latches_head_through_existing_gate() {
+  command -v jq >/dev/null 2>&1 || { pass "herdr agy local-only done skipped without jq"; return; }
+  reset_fakes
+  local d sha out rule esc=$'\033'
+  rule='────────────────────────────────────────'
+  d=$(new_case herdr-agy-done)
+  make_repo_on_branch "$d/wt" fm/agydone
+  git -C "$d/wt" commit -q --allow-empty -m 'finished agy local fix'
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  make_fakebin "$d" >/dev/null
+  # Replace fake herdr with one returning agy identity + configurable ANSI screen.
+  cat > "$d/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  status)
+    [ "${2:-}" = --json ] && {
+      printf '{"client":{"version":"0.9.3","protocol":22},"server":{"running":true,"compatible":true}}\n'
+      exit 0
+    } ;;
+  server) exit 0 ;;
+  pane)
+    case "${2:-}" in
+      read)
+        if [ -n "${FM_FAKE_AGY_SCREEN_FILE:-}" ] && [ -f "$FM_FAKE_AGY_SCREEN_FILE" ]; then
+          cat "$FM_FAKE_AGY_SCREEN_FILE"
+        else
+          printf 'all quiet\n'
+        fi
+        exit 0 ;;
+      get)
+        printf '{"result":{"pane":{"pane_id":"%s"}}}\n' "${3:-}"
+        exit 0 ;;
+      process-info)
+        pane=""; args=("$@"); for ((i=0; i<${#args[@]}; i++)); do [ "${args[$i]}" = --pane ] && pane=${args[$((i+1))]:-}; done
+        printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":%s,"foreground_process_group_id":424242,"foreground_processes":[{"pid":424242,"name":"agy","argv0":"agy"}]}}}\n' "$pane" "$PPID"
+        exit 0 ;;
+    esac ;;
+  agent)
+    case "${2:-}" in
+      get)
+        printf '{"result":{"agent":{"agent":"agy","agent_status":"%s"}}}\n' "${FM_FAKE_HERDR_AGENT_STATUS:-idle}"
+        exit 0 ;;
+    esac ;;
+esac
+exit 0
+SH
+  chmod +x "$d/fakebin/herdr"
+  # No config/done-head-latch: ordinary done: passes the existing gate via idle herdr-agy-idle.
+  fm_write_meta "$d/state/agydone.meta" "window=default:w1:p2" "worktree=$d/wt" "project=$d/wt" \
+    "kind=ship" "mode=local-only" "backend=herdr" "harness=agy"
+  printf 'done: ready in branch fm/agydone\n' > "$d/state/agydone.status"
+
+  # 1. Background job running (`1 task(s) · /tasks`): NOT finished, must stay unknown and NOT latch.
+  printf '%s\n' \
+    '  Running background check.' \
+    "${esc}[0m${esc}[38;5;8m${rule}${esc}[0m" \
+    "${esc}[0m${esc}[38;5;12m>${esc}[0m" \
+    "${esc}[0m${esc}[38;5;8m${rule}${esc}[0m" \
+    "${esc}[0m${esc}[38;5;8m? for shortcuts · 1 task(s) · /tasks   auto · Gemini Neon · high${esc}[0m" \
+    > "$d/screen-bg.ansi"
+  out=$(FM_FAKE_HERDR_AGENT_STATUS=idle FM_FAKE_AGY_SCREEN_FILE="$d/screen-bg.ansi" run_crew_state "$d" agydone)
+  assert_contains "$out" "state: unknown" "agy with 1 task(s) · /tasks must stay unknown"
+  assert_contains "$out" "unknown agy-regex" "background job must not prove idle"
+  ! grep -q '^local_done_head=' "$d/state/agydone.meta" \
+    || fail "local_done_head must not latch while background task runs"
+
+  # 2. Idle agy with empty prompt (and colour-8 rules) passes the existing gate and latches local_done_head.
+  printf '%s\n' \
+    '  Finished.' \
+    "${esc}[0m${esc}[38;5;8m${rule}${esc}[0m" \
+    "${esc}[0m${esc}[38;5;12m>${esc}[0m" \
+    "${esc}[0m${esc}[38;5;8m${rule}${esc}[0m" \
+    "${esc}[0m${esc}[38;5;8m? for shortcuts   ${esc}[0m${esc}[38;5;3mauto${esc}[0m${esc}[2m · Gemini Neon · high${esc}[0m" \
+    > "$d/screen-idle.ansi"
+  out=$(FM_FAKE_HERDR_AGENT_STATUS=idle FM_FAKE_AGY_SCREEN_FILE="$d/screen-idle.ansi" run_crew_state "$d" agydone)
+  assert_contains "$out" "state: done" "idle agy local-only ship must read done"
+  assert_contains "$out" "source: status-log" "done verdict must come from status-log"
+  [ "$(grep '^local_done_head=' "$d/state/agydone.meta")" = "local_done_head=$sha" ] \
+    || fail "idle agy local-only ship must latch local_done_head=$sha: $(cat "$d/state/agydone.meta")"
+
+  # 3. Existing DoD gate is NOT bypassed: a detached commit on no shared local
+  # branch is still refused by fm_dod_accept_ship_done (state: blocked) and
+  # never latches local_done_head.
+  git -C "$d/wt" checkout -q --detach HEAD
+  git -C "$d/wt" commit -q --allow-empty -m 'detached unreached commit'
+  rm -f "$d/state/agydone.meta"
+  fm_write_meta "$d/state/agydone.meta" "window=default:w1:p2" "worktree=$d/wt" "project=$d/wt" \
+    "kind=ship" "mode=local-only" "backend=herdr" "harness=agy"
+  printf 'done: ready in branch fm/agydone\n' > "$d/state/agydone.status"
+  out=$(FM_FAKE_HERDR_AGENT_STATUS=idle FM_FAKE_AGY_SCREEN_FILE="$d/screen-idle.ansi" run_crew_state "$d" agydone)
+  assert_contains "$out" "state: blocked" "detached unreached head must still be refused by the existing gate"
+  ! grep -q '^local_done_head=' "$d/state/agydone.meta" \
+    || fail "refused done claim must not latch local_done_head"
+
+  pass "herdr agy local-only ship passes the existing done gate via structural idle proof and latches local_done_head"
+}
+
 test_legacy_conflicting_run_records_report_unknown
+test_herdr_agy_local_only_done_latches_head_through_existing_gate
 
 echo "all fm-crew-state tests passed"

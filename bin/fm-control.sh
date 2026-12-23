@@ -873,7 +873,7 @@ close_parked_terminal() {
   label=$(fm_backend_herdr_cli "$session" workspace list 2>/dev/null \
     | jq -r --arg w "$ws" '.result.workspaces[]? | select(.workspace_id == $w) | .label' 2>/dev/null)
   if [ "$tab_label" != "$LABEL" ]; then
-    case "$label" in "└ $ID · "*) ;; *) keep "its tab is not the task's own"; return 0 ;; esac
+    case "$label" in "└ $ID"|"└ $ID · "*) ;; *) keep "its tab is not the task's own"; return 0 ;; esac
     [ "$(printf '%s' "$tabs" | jq '.result.tabs | length')" = 1 ] || { keep "its workspace holds other tabs"; return 0; }
   fi
   shell_pid=$(fm_backend_herdr_pane_idle_shell_pid "$session" "$pane" 2>/dev/null) \

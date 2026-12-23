@@ -674,6 +674,7 @@ auto_lane_rows() {
   for meta in "$dir"/*.meta; do
     [ -f "$meta" ] || continue
     grep -qx 'kind=secondmate' "$meta" 2>/dev/null && continue
+    [ ! -e "${meta%.meta}.control-parked" ] || continue
     id=$(basename "$meta" .meta)
     wt=$(sed -n 's/^worktree=//p' "$meta" 2>/dev/null | head -1)
     harness=$(sed -n 's/^harness=//p' "$meta" 2>/dev/null | head -1)

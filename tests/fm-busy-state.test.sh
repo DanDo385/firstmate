@@ -876,7 +876,64 @@ test_kimi_unverified_gate
 test_pi_stream_version_floor_accepts_verified_rejects_unverified
 test_cursor_ignores_rendered_and_native_signals
 test_dead_endpoint_overrides
+test_herdr_agy_structural_idle_proof() {
+  local state out c
+  state=$(new_state_dir herdr-agy-idle)
+  FAKE_NATIVE=idle
+  FAKE_COMPOSER=empty
+  FAKE_AGY_ID=$'agy\tidle'
+  # shellcheck disable=SC2329 # invoked indirectly through fm_busy_classify
+  fm_backend_busy_state() { printf '%s' "$FAKE_NATIVE"; }
+  # shellcheck disable=SC2329 # invoked indirectly through fm_busy_classify
+  fm_backend_composer_state() { printf '%s' "$FAKE_COMPOSER"; }
+  # shellcheck disable=SC2329 # invoked indirectly through fm_busy_classify
+  fm_backend_herdr_composer_identity() { printf '%s' "$FAKE_AGY_ID"; }
+
+  # Both Herdr native idle and proven empty composer -> structural idle.
+  out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "finished output")
+  [ "$out" = "idle herdr-agy-idle" ] \
+    || fail "herdr native idle + proven empty agy composer must classify idle herdr-agy-idle, got '$out'"
+  FAKE_AGY_ID=$'agy\tdone'
+  out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "finished output")
+  [ "$out" = "idle herdr-agy-idle" ] \
+    || fail "herdr native idle + agy done identity + empty composer must classify idle, got '$out'"
+
+  # Drive signals apart: either signal missing or contradicting stays unknown/busy.
+  FAKE_AGY_ID=$'agy\tidle'
+  for c in unknown pending pending-unproven; do
+    FAKE_COMPOSER=$c
+    out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "finished output")
+    [ "$out" = "unknown agy-regex" ] \
+      || fail "native idle with composer '$c' must stay unknown agy-regex, got '$out'"
+  done
+  FAKE_COMPOSER=empty
+  FAKE_NATIVE=unknown
+  out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "finished output")
+  [ "$out" = "unknown agy-regex" ] \
+    || fail "empty composer without native idle must stay unknown agy-regex, got '$out'"
+  FAKE_NATIVE=busy
+  out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "finished output")
+  [ "$out" = "busy herdr-native" ] \
+    || fail "native busy must outrank empty composer, got '$out'"
+  FAKE_NATIVE=idle
+  out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" $'Working\nesc to cancel')
+  [ "$out" = "busy agy-regex" ] \
+    || fail "rendered esc to cancel must beat native idle + empty composer, got '$out'"
+  FAKE_AGY_ID=$'claude\tidle'
+  out=$(fm_busy_classify herdr s1:w1:p1 agy t1 "$state" "finished output")
+  [ "$out" = "unknown agy-regex" ] \
+    || fail "contradicting non-agy identity must stay unknown agy-regex, got '$out'"
+  FAKE_AGY_ID=$'agy\tidle'
+  out=$(fm_busy_classify tmux s1:w1 agy t1 "$state" "finished output")
+  [ "$out" = "unknown agy-regex" ] \
+    || fail "non-herdr backend must stay unknown agy-regex, got '$out'"
+
+  unset -f fm_backend_busy_state fm_backend_composer_state fm_backend_herdr_composer_identity
+  pass "herdr agy structural idle requires both native idle and proven empty composer, and busy/contradicting signals win"
+}
+
 test_herdr_native_busy_only
+test_herdr_agy_structural_idle_proof
 test_tern_native_busy_only
 test_record_read_leaves_caller_shell_intact
 test_boolean_view_never_promotes_unknown

@@ -2369,6 +2369,71 @@ test_codex_hook_screens_hide_the_composer() {
   pass 'Codex hook review and browser selections do not classify as composer input or empty'
 }
 
+test_agy_escapes_context_divider_and_background_tasks() {
+  local esc=$'\033' bel=$'\007' rule ctx_pct ctx_tok ctx_bad status_ok status_bg status_bg2 screen plain
+  rule='────────────────────────────────────────'
+  # 40-column closing rules matching `rule` exactly (30+9+1=40 and 24+15+1=40? Let's match exact 40 cols):
+  # '─────────────────────────── ctx 42% ────' = 27 + 9 + 4 = 40
+  # '───────────────────── ctx 420k/1M ──────' = 21 + 13 + 6 = 40
+  ctx_pct='─────────────────────────── ctx 42% ────'
+  ctx_tok='───────────────────── ctx 420k/1M ──────'
+  ctx_bad='──────────────────────── ctx 42% ────'
+  status_ok='? for shortcuts          auto · Gemini Neon · high'
+  status_bg='? for shortcuts · 1 task(s) · /tasks   auto · Gemini Neon · high'
+  status_bg2='? for shortcuts  2 task(s) · /tasks'
+
+  # 1. OSC-8 hyperlinks, BEL-terminated OSC, DECSCUSR (`ESC[2 q`), and private
+  # CSI (`ESC[>0m`) emitted on a rule or prompt row must be stripped cleanly so
+  # both separators are found and an idle agy worker still reads empty.
+  screen=$(printf '%s\n' \
+    '  Finished task.' \
+    "${esc}]8;;file:///tmp/a.sh${esc}\\${esc}[38;5;8m${rule}${esc}[0m${esc}]8;;${esc}\\" \
+    "${esc}[38;5;12m>${esc}[0m ${esc}]8;;file:///tmp/b${bel}${esc}]8;;${bel}" \
+    "${esc}[2 q${esc}[>0m${esc}[38;5;8m${rule}${esc}[0m" \
+    "${esc}[38;5;8m${status_ok}${esc}[0m")
+  assert_screen "agy idle with OSC-8 and DECSCUSR on rules" empty "$CAPS_STYLED" "$screen" '' $'agy\tidle'
+  assert_screen "agy draft with OSC-8 still reads pending" pending "$CAPS_STYLED" \
+    "$(printf '%s\n' \
+      "${esc}]8;;file:///tmp/a.sh${esc}\\${esc}[38;5;8m${rule}${esc}[0m${esc}]8;;${esc}\\" \
+      "${esc}[38;5;12m>${esc}[0m ${esc}]8;;file:///tmp/b${esc}\\typed draft${esc}]8;;${esc}\\" \
+      "${esc}[2 q${esc}[38;5;8m${rule}${esc}[0m" \
+      "${esc}[38;5;8m${status_ok}${esc}[0m")" '' $'agy\tidle'
+
+  # 2. agy's opt-in Context window bottom divider (`ctx 42%` / `ctx 420k/1M`)
+  # leaves only the top rule as a solid separator (`PAIR_FOUND=0`), or closes
+  # an earlier transcript rule pair. Both forms must prove empty under agy's
+  # whole idle structure, while width mismatches, arbitrary text, non-agy
+  # identities, drafts, busy states, and dead shells must stay strict.
+  screen=$(printf '%s\n' '  Finished.' "${esc}[38;5;8m${rule}${esc}[0m" "${esc}[38;5;12m>${esc}[0m" "${esc}[38;5;8m${ctx_pct}${esc}[0m" "$status_ok")
+  assert_screen "agy idle with ctx pct bottom divider (no prior rule)" empty "$CAPS_STYLED" "$screen" '' $'agy\tidle'
+  screen=$(printf '%s\n' "${esc}[38;5;8m${rule}${esc}[0m" '> earlier prompt' '' '  OK' '' "${esc}[38;5;8m${rule}${esc}[0m" "${esc}[38;5;12m>${esc}[0m" "${esc}[38;5;8m${ctx_tok}${esc}[0m" "$status_ok")
+  assert_screen "agy idle with ctx tok bottom divider (after transcript rule)" empty "$CAPS_STYLED" "$screen" '' $'agy\tidle'
+  assert_screen "agy ctx divider with draft reads pending" pending "$CAPS_STYLED" \
+    "$(printf '%s\n' "${esc}[38;5;8m${rule}${esc}[0m" "${esc}[38;5;12m>${esc}[0m unsent draft" "${esc}[38;5;8m${ctx_pct}${esc}[0m" "$status_ok")" '' $'agy\tidle'
+  assert_screen "agy ctx divider with wrong width stays unknown" unknown "$CAPS_STYLED" \
+    "$(printf '%s\n' "${esc}[38;5;8m${rule}${esc}[0m" '>' "${ctx_bad}" "$status_ok")" '' $'agy\tidle'
+  assert_screen "agy ctx divider with non-ctx label stays unknown" unknown "$CAPS_STYLED" \
+    "$(printf '%s\n' "${esc}[38;5;8m${rule}${esc}[0m" '>' '─────────────────────────── foo 42% ────' "$status_ok")" '' $'agy\tidle'
+  assert_screen "agy ctx divider under pi identity stays unknown" unknown "$CAPS_STYLED" \
+    "$(printf '%s\n' "$rule" '>' "$ctx_pct" "$status_ok")" '' $'pi\tidle'
+  assert_screen "agy ctx divider while working stays unknown" unknown "$CAPS_STYLED" \
+    "$(printf '%s\n' "$rule" '>' "$ctx_pct" "$status_ok")" '' $'agy\tworking'
+  assert_screen "agy ctx divider above dead shell stays unknown" unknown "$CAPS_STYLED" \
+    "$(printf '%s\n' "$rule" '>' "$ctx_pct" "$status_ok" '$ ')" '' $'agy\tidle'
+
+  # 3. Running background job (`N task(s) · /tasks`) on agy's status row is NOT
+  # finished and must never read empty (nor qualify for survey skip).
+  assert_screen "agy status row with 1 task(s) · /tasks stays unknown" unknown "$CAPS_STYLED" \
+    "$(printf '%s\n' "${esc}[38;5;8m${rule}${esc}[0m" "${esc}[38;5;12m>${esc}[0m" "${esc}[38;5;8m${rule}${esc}[0m" "$status_bg")" '' $'agy\tidle'
+  assert_screen "agy status row with 2 task(s) · /tasks stays unknown" unknown "$CAPS_STYLED" \
+    "$(printf '%s\n' "${esc}[38;5;8m${rule}${esc}[0m" "${esc}[38;5;12m>${esc}[0m" "${esc}[38;5;8m${ctx_pct}${esc}[0m" "$status_bg2")" '' $'agy\tidle'
+  plain=$(fm_composer_strip_ansi < "$AGY_SURVEY_CAPTURE" | tr -d '\r')
+  fm_composer_agy_feedback_survey "$(printf '%s\n' "$plain" | sed '$s/? for shortcuts/? for shortcuts · 1 task(s) · \/tasks/')" $'agy\tidle' \
+    && fail "agy feedback survey must not match while background tasks are listed"
+
+  pass "fm_composer_classify_screen: agy strips OSC/CSI on rules, proves ctx bottom divider, and refuses background task(s) · /tasks"
+}
+
 test_background_exit_picker_stays_pending_and_blocks_retry
 test_codex_hook_screens_hide_the_composer
 test_dialog_heading_and_footer_must_be_the_recorded_lines
@@ -2379,3 +2444,4 @@ test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
+test_agy_escapes_context_divider_and_background_tasks
