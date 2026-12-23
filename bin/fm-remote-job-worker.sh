@@ -76,6 +76,8 @@ FM_ROOT=${FM_ROOT_OVERRIDE:-$(CDPATH='' cd "$SCRIPT_DIR/.." && pwd -P)}
 
 # shellcheck source=bin/fm-remote-job-lib.sh
 . "$SCRIPT_DIR/fm-remote-job-lib.sh"
+# shellcheck source=bin/fm-path-lib.sh
+. "$SCRIPT_DIR/fm-path-lib.sh"
 
 WORKER_LOCK=
 WORKER_LOCK_HELD=0
@@ -948,6 +950,13 @@ worker_run_job() { # <account-home> <job-dir>
   # macOS credential lookups (claude auth status) key on the login identity.
   [ -z "${USER:-}" ] || child_env+=("USER=$USER")
   [ -z "${LOGNAME:-}" ] || child_env+=("LOGNAME=$LOGNAME")
+  # env -i drops TMPDIR, so a home whose config/tmp-root relocates temp files
+  # gives the job a private directory under that root instead of /tmp.
+  local job_tmp_root=
+  if [ -n "$home" ] && HOME=$account_home fm_tmp_root_to job_tmp_root "$home/config" 2>/dev/null &&
+    [ "$job_tmp_root" != /tmp ] && (umask 077 && mkdir -p "$job_tmp_root/remote-jobs") 2>/dev/null; then
+    child_env+=("TMPDIR=$job_tmp_root/remote-jobs" "TMP=$job_tmp_root/remote-jobs" "TEMP=$job_tmp_root/remote-jobs")
+  fi
   remaining=$((deadline - $(date +%s)))
   [ "$remaining" -gt 0 ] || {
     worker_cleanup_output_capture "$job" "$stdout_reader" "$stderr_reader"
